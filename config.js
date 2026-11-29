@@ -1,0 +1,1 @@
+window.HAP_CONFIG={url:'https://uoobovoenblqnnjgyysr.supabase.co',anonKey:'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVvb2Jvdm9lbmJscW5uamd5eXNyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU4NzUyNDYsImV4cCI6MjExMTQ1MTI0Nn0.YZe5ZYV-yZCOzWFiuDjK1_tS1zye_jV3h58dUZGjruI',maxRows:250000,chunkSize:500};
