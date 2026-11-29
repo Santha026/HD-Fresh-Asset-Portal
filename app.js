@@ -234,6 +234,12 @@ function translateError(error, context = '') {
   if (code === 'PGRST301' || /jwt|token (is )?expired|invalid.*token/i.test(message)) {
     return new BackendError('Your session expired. Please sign in again.', { code: 'auth', cause: error });
   }
+  if (code === '57014' || /statement timeout|canceling statement due to statement timeout/i.test(message)) {
+    return new BackendError(
+      'The database query timed out. Run supabase/05_performance_and_purge.sql in the Supabase SQL editor (performance policies and indexes), then press Try again.',
+      { code: 'timeout', hint: message, cause: error }
+    );
+  }
   if (code === 'PGRST205' || /relation .* does not exist|could not find the table|schema cache/i.test(message)) {
     return new BackendError(
       'The database schema is missing a table or view. Run supabase/01_schema.sql in the Supabase SQL editor.',
@@ -1652,7 +1658,12 @@ async function renderUpload(ctx, root) {
     <section class="panel table-panel">
       <div class="panel-head"><h2>Recent imports</h2></div>
       <div class="table-host"></div>
-    </section>`;
+    </section>
+    ${panel('Danger zone', `
+      <p class="hint">Deletes every imported master (HD, asset, stock, mail mapping), cooler request, allocation, import batch and audit entry. Portal users and logins are kept. Use this before a clean re-upload.</p>
+      <button type="button" class="btn btn-danger" id="purge-all">Delete all business data</button>
+      <p id="purge-status" class="form-message" role="status" aria-live="polite"></p>
+    `, { className: 'danger-panel' })}`;
 
   dataTable(root.querySelector('.table-host'), {
     rows: history,
@@ -1691,6 +1702,41 @@ async function renderUpload(ctx, root) {
     const book = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(book, sheet, KIND_META[kind].label);
     XLSX.writeFile(book, `HAP_${kind}_template.xlsx`);
+  });
+
+  root.querySelector('#purge-all').addEventListener('click', async () => {
+    const button = root.querySelector('#purge-all');
+    const purgeStatus = root.querySelector('#purge-status');
+    const typed = await askText({
+      title: 'Delete all business data',
+      label: 'This cannot be undone. Type DELETE ALL DATA to confirm.',
+      placeholder: 'DELETE ALL DATA',
+      confirmLabel: 'Delete everything'
+    });
+    if (typed === null) return;
+    if (typed.trim() !== 'DELETE ALL DATA') {
+      purgeStatus.textContent = 'Confirmation did not match. Nothing was deleted.';
+      purgeStatus.className = 'form-message error';
+      return;
+    }
+    setBusy(button, true, 'Deleting\u2026');
+    purgeStatus.textContent = '';
+    try {
+      const counts = await ctx.backend.purgeAll();
+      const summary = Object.entries(counts || {}).map(([key, value]) => `${key}: ${value}`).join(' \u00b7 ');
+      toast('All business data deleted.');
+      await renderUpload(ctx, root);
+      const fresh = root.querySelector('#purge-status');
+      if (fresh) {
+        fresh.textContent = 'All business data deleted and ready for re-upload. ' + (summary ? `(${summary})` : '');
+        fresh.className = 'form-message success';
+      }
+    } catch (err) {
+      purgeStatus.textContent = err.message;
+      purgeStatus.className = 'form-message error';
+      toast(err.message, 'error');
+      setBusy(button, false);
+    }
   });
 
   root.querySelector('#upload-preview').addEventListener('click', async () => {
@@ -2735,6 +2781,33 @@ class DemoBackend {
     return 'Dispatch recorded';
   }
 
+  async purgeAll() {
+    this.requireAdmin();
+    const store = this.store;
+    const counts = {
+      allocations: store.allocations.length,
+      requests: store.requests.length,
+      stock_snapshots: store.stockSnapshots.length + store.oldSnapshots.length,
+      asset_master: store.assetMaster.length,
+      mail_mapping: store.mailMapping.length,
+      hd_master: store.hdMaster.length,
+      import_batches: store.importBatches.length,
+      audit_log: store.auditLog.length
+    };
+    store.allocations = [];
+    store.requests = [];
+    store.stockSnapshots = [];
+    store.oldSnapshots = [];
+    store.assetMaster = [];
+    store.mailMapping = [];
+    store.hdMaster = [];
+    store.importBatches = [];
+    store.auditLog = [];
+    this.staged.clear();
+    this.addAudit('purge_all_data', counts);
+    return counts;
+  }
+
   /* ---------------- user administration ---------------- */
 
   async listUsers() {
@@ -3022,6 +3095,12 @@ class SupabaseBackend {
       p_allocation: allocationId,
       p_reference: reference || null
     });
+    if (error) throw translateError(error);
+    return data;
+  }
+
+  async purgeAll() {
+    const { data, error } = await this.db.rpc('purge_all_data', { p_confirm: 'DELETE ALL DATA' });
     if (error) throw translateError(error);
     return data;
   }
