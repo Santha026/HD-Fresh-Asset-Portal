@@ -511,6 +511,114 @@ function templateAoa(kind) {
   return [headersFor(kind)];
 }
 
+/* ============================== js/excel.mjs ============================== */
+/*
+ * Excel reading helpers: pick the right sheet, expand merged cells, find the
+ * real header row, and tolerate header casing/spacing. Kept DOM-free so the
+ * logic can be unit tested.
+ */
+
+function pickDataSheet(workbook) {
+  const names = workbook?.SheetNames || [];
+  for (const name of names) {
+    const sheet = workbook.Sheets?.[name];
+    if (!sheet) continue;
+    const hasValue = Object.keys(sheet).some((key) => {
+      if (key.startsWith('!')) return false;
+      const cell = sheet[key];
+      return cell && cell.v !== undefined && cell.v !== null && String(cell.v).trim() !== '';
+    });
+    if (hasValue) return sheet;
+  }
+  return null;
+}
+
+/** Copy each merged range's top-left value into every cell of the range. */
+function fillMergedCells(sheet, XLSX) {
+  if (!sheet || !Array.isArray(sheet['!merges'])) return 0;
+  let filled = 0;
+  for (const merge of sheet['!merges']) {
+    const origin = sheet[XLSX.utils.encode_cell({ r: merge.s.r, c: merge.s.c })];
+    if (!origin || origin.v === undefined) continue;
+    for (let r = merge.s.r; r <= merge.e.r; r += 1) {
+      for (let c = merge.s.c; c <= merge.e.c; c += 1) {
+        const address = XLSX.utils.encode_cell({ r, c });
+        if (!sheet[address]) {
+          sheet[address] = { t: origin.t, v: origin.v };
+          filled += 1;
+        }
+      }
+    }
+  }
+  return filled;
+}
+
+/** Formula cells with no cached value cannot be read; report their addresses. */
+function formulaOnlyCells(sheet, XLSX, limit = 8) {
+  const issues = [];
+  if (!sheet?.['!ref']) return issues;
+  const range = XLSX.utils.decode_range(sheet['!ref']);
+  for (let r = range.s.r; r <= range.e.r && issues.length < limit; r += 1) {
+    for (let c = range.s.c; c <= range.e.c && issues.length < limit; c += 1) {
+      const cell = sheet[XLSX.utils.encode_cell({ r, c })];
+      if (cell?.f && (cell.v === undefined || cell.v === null || cell.v === '')) {
+        issues.push(XLSX.utils.encode_cell({ r, c }));
+      }
+    }
+  }
+  return issues;
+}
+
+function normalizeHeader(value) {
+  return String(value ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+/** Map each required header to its column index in this header row. */
+function headerIndexMap(headerRow, required) {
+  const wanted = new Map(required.map((name) => [normalizeHeader(name), name]));
+  const columns = new Array(required.length).fill(-1);
+  (headerRow || []).forEach((value, index) => {
+    const canonical = wanted.get(normalizeHeader(value));
+    if (canonical === undefined) return;
+    const target = required.indexOf(canonical);
+    if (target >= 0 && columns[target] === -1) columns[target] = index;
+  });
+  const missing = required.filter((name, index) => columns[index] === -1);
+  return { columns, missing };
+}
+
+/** The header row may sit below a merged title/blank rows. */
+function detectHeaderRow(aoa, required, maxScan = 12) {
+  let best = -1;
+  let bestScore = 0;
+  const limit = Math.min(maxScan, aoa.length);
+  for (let index = 0; index < limit; index += 1) {
+    const { missing } = headerIndexMap(aoa[index], required);
+    const score = required.length - missing.length;
+    if (score > bestScore) {
+      best = index;
+      bestScore = score;
+    }
+  }
+  const minimum = Math.min(3, required.length);
+  return bestScore >= minimum ? best : -1;
+}
+
+/** Convert array-of-arrays rows into objects keyed by canonical headers. */
+function aoaRowsToObjects(aoa, startRow, columns, required) {
+  const rows = [];
+  for (let index = startRow; index < aoa.length; index += 1) {
+    const row = aoa[index] || [];
+    if (!row.some((value) => String(value ?? '').trim() !== '')) continue;
+    const record = {};
+    required.forEach((name, column) => {
+      record[name] = row[columns[column]] ?? '';
+    });
+    rows.push(record);
+  }
+  return rows;
+}
+
 /* ============================== js/constants.mjs ============================== */
 /* Business constants shared by request forms and reports. */
 
@@ -1632,6 +1740,7 @@ async function renderStockCompare(ctx, root) {
 
 
 
+
 /* ------------------------------------------------------------------ */
 /* Excel master upload                                                 */
 /* ------------------------------------------------------------------ */
@@ -1659,6 +1768,16 @@ async function renderUpload(ctx, root) {
       <div class="panel-head"><h2>Recent imports</h2></div>
       <div class="table-host"></div>
     </section>
+    ${panel('Delete one master', `
+      <p class="hint">Delete a single master and re-upload only that file. Deleting the HD master also removes its assets, mail mapping, requests and allocations.</p>
+      <div class="row-actions">
+        <button type="button" class="btn btn-ghost" data-purge-kind="hd">Delete HD master</button>
+        <button type="button" class="btn btn-ghost" data-purge-kind="asset">Delete asset master</button>
+        <button type="button" class="btn btn-ghost" data-purge-kind="stock">Delete stock snapshots</button>
+        <button type="button" class="btn btn-ghost" data-purge-kind="mapping">Delete mail mapping</button>
+      </div>
+      <p id="master-status" class="form-message" role="status" aria-live="polite"></p>
+    `)}
     ${panel('Danger zone', `
       <p class="hint">Deletes every imported master (HD, asset, stock, mail mapping), cooler request, allocation, import batch and audit entry. Portal users and logins are kept. Use this before a clean re-upload.</p>
       <button type="button" class="btn btn-danger" id="purge-all">Delete all business data</button>
@@ -1672,11 +1791,36 @@ async function renderUpload(ctx, root) {
       column('filename', 'File'),
       column('row_count', 'Rows', 'number'),
       column('status', 'Status', 'status'),
-      column('created_at', 'Uploaded', 'datetime')
+      column('created_at', 'Uploaded', 'datetime'),
+      {
+        key: 'actions',
+        label: 'Delete',
+        exportable: false,
+        format: (row) => `<button type="button" class="btn btn-small btn-ghost" data-delete-batch="${esc(row.id)}">Delete</button>`
+      }
     ],
     search: 'Search uploads\u2026',
     exportName: 'Import History',
-    emptyText: 'No master file has been imported yet.'
+    emptyText: 'No master file has been imported yet.',
+    onMount(host) {
+      host.querySelectorAll('[data-delete-batch]').forEach((button) => {
+        button.addEventListener('click', async () => {
+          const batch = history.find((row) => row.id === button.dataset.deleteBatch);
+          if (!batch) return;
+          const what = batch.kind === 'stock' ? ' Its stock snapshot rows will be removed.' : '';
+          if (!confirmAction(`Delete upload "${batch.filename || batch.id}"?${what}`)) return;
+          setBusy(button, true, 'Deleting\u2026');
+          try {
+            await ctx.backend.deleteBatch(batch.id);
+            toast('Upload deleted.');
+            await renderUpload(ctx, root);
+          } catch (err) {
+            toast(err.message, 'error');
+            setBusy(button, false);
+          }
+        });
+      });
+    }
   });
 
   const kindSelect = root.querySelector('#upload-kind');
@@ -1739,6 +1883,37 @@ async function renderUpload(ctx, root) {
     }
   });
 
+  root.querySelectorAll('[data-purge-kind]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      const kind = button.dataset.purgeKind;
+      const label = KIND_META[kind].label;
+      const extra = kind === 'hd'
+        ? ' This also deletes its assets, mail mapping, requests and allocations.'
+        : '';
+      if (!confirmAction(`Delete the ${label}?${extra}`)) return;
+      const masterStatus = root.querySelector('#master-status');
+      if (masterStatus) masterStatus.textContent = '';
+      setBusy(button, true, 'Deleting\u2026');
+      try {
+        await ctx.backend.purgeMaster(kind);
+        toast(`${label} deleted.`);
+        await renderUpload(ctx, root);
+        const fresh = root.querySelector('#master-status');
+        if (fresh) {
+          fresh.textContent = `${label} deleted. You can upload a new file now.`;
+          fresh.className = 'form-message success';
+        }
+      } catch (err) {
+        if (masterStatus) {
+          masterStatus.textContent = err.message;
+          masterStatus.className = 'form-message error';
+        }
+        toast(err.message, 'error');
+        setBusy(button, false);
+      }
+    });
+  });
+
   root.querySelector('#upload-preview').addEventListener('click', async () => {
     const button = root.querySelector('#upload-preview');
     const kind = kindSelect.value;
@@ -1760,14 +1935,32 @@ async function renderUpload(ctx, root) {
     setBusy(button, true, 'Reading\u2026');
     try {
       const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array' });
-      const sheet = workbook.Sheets[workbook.SheetNames[0]];
-      const raw = XLSX.utils.sheet_to_json(sheet, { defval: '', raw: true });
-      if (!raw.length) throw new Error('The first sheet of this workbook is empty.');
+      const sheet = pickDataSheet(workbook);
+      if (!sheet) throw new Error('No data found in this workbook.');
+
+      fillMergedCells(sheet, XLSX);
+      const formulas = formulaOnlyCells(sheet, XLSX);
+      if (formulas.length) {
+        throw new Error(
+          `Formula cells without a saved value at ${formulas.join(', ')}. ` +
+          'Open the file in Excel, recalculate and save (or paste values), then retry.'
+        );
+      }
+
+      const aoa = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', raw: true, blankrows: false });
+      const headers = headersFor(kind);
+      const headerRow = detectHeaderRow(aoa, headers);
+      if (headerRow < 0) {
+        throw new Error('Could not find the header row. Expected columns: ' + headers.join(', '));
+      }
+      const { columns, missing } = headerIndexMap(aoa[headerRow], headers);
+      if (missing.length) throw new Error('Missing columns: ' + missing.join(', '));
+
+      const raw = aoaRowsToObjects(aoa, headerRow + 1, columns, headers);
+      if (!raw.length) throw new Error('The sheet has a header row but no data rows.');
       if (raw.length > (ctx.config.maxRows || 250000)) {
         throw new Error(`File has ${fmtNumber(raw.length)} rows; the limit is ${fmtNumber(ctx.config.maxRows || 250000)}.`);
       }
-      const missing = missingHeaders(raw[0], kind);
-      if (missing.length) throw new Error('Missing columns: ' + missing.join(', '));
 
       const { rows, errors } = normalizeRows(raw, kind);
       if (errors.length) {
@@ -2808,6 +3001,64 @@ class DemoBackend {
     return counts;
   }
 
+  async purgeMaster(kind) {
+    this.requireAdmin();
+    if (!['hd', 'asset', 'stock', 'mapping'].includes(kind)) {
+      throw new BackendError('Invalid master type: ' + kind, { code: 'validation' });
+    }
+    const store = this.store;
+    const counts = {};
+
+    if (kind === 'hd') {
+      const codes = new Set(store.hdMaster.map((row) => row.hd_code));
+      counts.hd_master = store.hdMaster.length;
+      counts.requests = store.requests.filter((row) => codes.has(row.hd_code)).length;
+      counts.allocations = store.allocations.filter((row) => codes.has(row.hd_code)).length;
+      counts.asset_master = store.assetMaster.filter((row) => codes.has(row.hd_code)).length;
+      counts.mail_mapping = store.mailMapping.filter((row) => codes.has(row.hd_code)).length;
+      store.requests = store.requests.filter((row) => !codes.has(row.hd_code));
+      store.allocations = store.allocations.filter((row) => !codes.has(row.hd_code));
+      store.assetMaster = store.assetMaster.filter((row) => !codes.has(row.hd_code));
+      store.mailMapping = store.mailMapping.filter((row) => !codes.has(row.hd_code));
+      store.hdMaster = [];
+    } else if (kind === 'asset') {
+      counts.asset_master = store.assetMaster.length;
+      store.assetMaster = [];
+    } else if (kind === 'mapping') {
+      counts.mail_mapping = store.mailMapping.length;
+      store.mailMapping = [];
+    } else if (kind === 'stock') {
+      counts.stock_snapshots = store.stockSnapshots.length + store.oldSnapshots.length;
+      store.stockSnapshots = [];
+      store.oldSnapshots = [];
+    }
+
+    store.importBatches = store.importBatches.filter((batch) => batch.kind !== kind);
+    this.addAudit('purge_master', { kind, deleted: counts });
+    return counts;
+  }
+
+  async deleteBatch(batchId) {
+    this.requireAdmin();
+    const store = this.store;
+    const batch = store.importBatches.find((row) => row.id === batchId);
+    if (!batch) throw new BackendError('Import batch not found.', { code: 'notfound' });
+
+    let removed = 0;
+    if (batch.kind === 'stock') {
+      const before = store.stockSnapshots.length + store.oldSnapshots.length;
+      store.stockSnapshots = store.stockSnapshots.filter((row) => row.batch_id !== batchId);
+      store.oldSnapshots = store.oldSnapshots.filter((row) => row.batch_id !== batchId);
+      removed = before - (store.stockSnapshots.length + store.oldSnapshots.length);
+    }
+    for (const rows of [store.hdMaster, store.assetMaster, store.mailMapping]) {
+      for (const row of rows) if (row.batch_id === batchId) row.batch_id = null;
+    }
+    store.importBatches = store.importBatches.filter((row) => row.id !== batchId);
+    this.addAudit('delete_import_batch', { batch: batchId, kind: batch.kind, stock_rows_removed: removed });
+    return { kind: batch.kind, stock_rows_removed: removed };
+  }
+
   /* ---------------- user administration ---------------- */
 
   async listUsers() {
@@ -2978,7 +3229,16 @@ class SupabaseBackend {
   /* ---------------- master data ---------------- */
 
   balances() {
-    return this.rows('hd_balances', '*', { order: { column: 'hd_code' } });
+    // The RPC computes once with a raised timeout and bypasses per-row RLS.
+    // Fall back to the view on projects where 05_performance_and_purge.sql
+    // has not been applied yet.
+    return this.db.rpc('portal_hd_balances').then(({ data, error }) => {
+      if (!error) return data || [];
+      const missing = error.code === 'PGRST202'
+        || /could not find the function|function .* does not exist/i.test(error.message || '');
+      if (!missing) throw translateError(error, 'hd_balances');
+      return this.rows('hd_balances', '*', { order: { column: 'hd_code' } });
+    });
   }
 
   hdMaster() {
@@ -3101,6 +3361,18 @@ class SupabaseBackend {
 
   async purgeAll() {
     const { data, error } = await this.db.rpc('purge_all_data', { p_confirm: 'DELETE ALL DATA' });
+    if (error) throw translateError(error);
+    return data;
+  }
+
+  async purgeMaster(kind) {
+    const { data, error } = await this.db.rpc('purge_master', { p_kind: kind });
+    if (error) throw translateError(error);
+    return data;
+  }
+
+  async deleteBatch(batchId) {
+    const { data, error } = await this.db.rpc('delete_import_batch', { p_batch: batchId });
     if (error) throw translateError(error);
     return data;
   }
