@@ -1,0 +1,11 @@
+{
+  "name": "hap-hd-fresh-asset-portal",
+  "version": "2.1.0",
+  "private": true,
+  "type": "module",
+  "description": "HAP HD Fresh Asset Portal - static, Supabase-backed asset operations portal",
+  "scripts": {
+    "test": "node --test --test-isolation=none \"tests/*.test.mjs\"",
+    "serve": "python -m http.server 8080"
+  }
+}

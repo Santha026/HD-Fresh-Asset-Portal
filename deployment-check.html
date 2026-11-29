@@ -1,1 +1,232 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>HAP Deployment Check</title><style>body{font:16px system-ui;max-width:780px;margin:45px auto;padding:20px;color:#193a56;background:#f2f8fb}article{background:white;border:1px solid #dce9ef;padding:22px;border-radius:14px}li{margin:12px 0}.ok{color:#067348}.bad{color:#bb2020}</style></head><body><article><h1>HAP Portal — Deployment Check</h1><p>This page confirms which files your public GitHub Pages deployment is actually serving. It does not sign in or modify data.</p><ol id="results"></ol><p><a href="./">Return to portal</a></p></article><script>const out=document.getElementById('results');async function check(path){try{const r=await fetch(path+'?deploycheck='+Date.now(),{cache:'no-store'});const t=await r.text();return {ok:r.ok && (path!=='index.html' || (t.includes('id="loginForm"') && t.includes('id="app"'))) && (path==='index.html' || !t.includes('<!doctype html')),status:r.status,text:t}}catch(e){return {ok:false,status:'NETWORK',text:String(e)}}} (async()=>{for(const f of ['index.html','styles.css','app.js','config.js','assets/dairy-coldchain-background.png']){const x=await check(f);const li=document.createElement('li');li.className=x.ok?'ok':'bad';li.textContent=f+': '+(x.ok?'Available':'Missing / invalid')+' ('+x.status+')';out.append(li)}const li=document.createElement('li');li.textContent='JavaScript SDK loaded: '+(typeof window.supabase==='object'?'yes':'not checked on this page');out.append(li)})();</script></body></html>
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HAP Portal — Deployment Check</title>
+  <style>
+    :root {
+      --bg: #eef4f8; --panel: #fff; --ink: #12283b; --muted: #5b7186;
+      --border: #d8e5ee; --ok: #0f7a4d; --ok-bg: #e2f4ea;
+      --bad: #b3261e; --bad-bg: #fdeceb; --warn: #945600; --warn-bg: #fff3df;
+      font-family: Inter, 'Segoe UI', system-ui, sans-serif; color: var(--ink);
+    }
+    body { margin: 0; background: var(--bg); }
+    main { max-width: 780px; margin: 40px auto; padding: 0 18px 60px; }
+    h1 { font-size: 1.5rem; margin: 0 0 6px; }
+    .lead { color: var(--muted); margin: 0 0 20px; }
+    .summary { padding: 16px 18px; border-radius: 12px; font-weight: 650; margin-bottom: 18px; border: 1px solid var(--border); background: var(--panel); }
+    .summary.ok { background: var(--ok-bg); color: var(--ok); border-color: transparent; }
+    .summary.bad { background: var(--bad-bg); color: var(--bad); border-color: transparent; }
+    ul { list-style: none; padding: 0; margin: 0; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+    li { display: flex; justify-content: space-between; gap: 14px; padding: 11px 16px; border-bottom: 1px solid var(--border); font-size: 0.9rem; }
+    li:last-child { border-bottom: 0; }
+    .file { font-family: 'Cascadia Mono', Consolas, monospace; font-size: 0.82rem; }
+    .state { font-weight: 700; white-space: nowrap; }
+    .state.ok { color: var(--ok); }
+    .state.bad { color: var(--bad); }
+    .state.warn { color: var(--warn); }
+    .actions { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin-top: 20px; }
+    button { font: inherit; border: 0; border-radius: 9px; background: var(--ok); color: #fff; padding: 10px 16px; font-weight: 650; cursor: pointer; }
+    a { color: #1c6ea4; }
+    .meta { color: var(--muted); font-size: 0.78rem; margin-top: 26px; }
+    code { background: #f3f7fa; border: 1px solid var(--border); border-radius: 6px; padding: 1px 5px; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>HAP Portal — Deployment Check</h1>
+  <p class="lead">Confirms which files this public deployment is actually serving, and whether the browser libraries and Supabase settings load. It never signs in or changes data.</p>
+
+  <div id="summary" class="summary" role="status" aria-live="polite">Checking…</div>
+  <ul id="results"></ul>
+
+  <p class="actions">
+    <button id="rerun" type="button">Run again</button>
+    <a href="./">Open portal</a>
+    <a href="?demo=1">Demo preview</a>
+  </p>
+  <p class="meta" id="meta"></p>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script>
+(function () {
+  'use strict';
+  var VERSION = '2.1.0';
+  var list = document.getElementById('results');
+  var summary = document.getElementById('summary');
+
+  var text = {
+    index: function (t) {
+      return t.indexOf('id="loginForm"') !== -1 && t.indexOf('id="content"') !== -1;
+    },
+    app: function (t) { return t.indexOf('SupabaseBackend') !== -1 && t.indexOf('renderOverview') !== -1; },
+    styles: function (t) { return t.indexOf('--nav') !== -1 && t.indexOf('.login-screen') !== -1; },
+    module: function (t) { return t.indexOf('export ') !== -1; },
+    config: function (t) { return /HAP_CONFIG/.test(t) && /url\s*:/.test(t) && /anonKey\s*:/.test(t); }
+  };
+
+  function makeRow(name, state, detail, kind, okOverride) {
+    var li = document.createElement('li');
+    li.innerHTML = '<span class="file">' + name + '</span>' +
+      '<span class="state ' + (kind || (state === 'Available' ? 'ok' : 'bad')) + '">' + state +
+      (detail ? ' \u00b7 ' + detail : '') + '</span>';
+    var ok = okOverride === undefined ? (state === 'Available' || kind === 'warn') : okOverride;
+    return { el: li, ok: ok };
+  }
+
+  function get(path) {
+    return fetch(path + '?deploycheck=' + Date.now(), { cache: 'no-store' })
+      .then(function (response) { return response.text().then(function (body) { return { response: response, body: body }; }); })
+      .catch(function (error) { return { response: null, body: String(error) }; });
+  }
+
+  function parseConfig(body) {
+    try {
+      var matchUrl = /url\s*:\s*'([^']*)'/.exec(body);
+      var matchKey = /anonKey\s*:\s*'([^']*)'/.exec(body);
+      var url = matchUrl ? matchUrl[1] : '';
+      var key = matchKey ? matchKey[1] : '';
+      var configured = Boolean(url && key && !/YOUR_PROJECT|YOUR_SUPABASE/.test(url + key));
+      var detail = 'not configured (demo mode)';
+      if (configured && !/^https:\/\/[a-z0-9-]+\.supabase\.co/i.test(url)) detail = 'URL looks invalid';
+      else if (configured && key.length < 40) detail = 'anon key looks invalid';
+      else if (configured) detail = 'connected to ' + url.replace(/^https:\/\//, '').split('.')[0] + '.supabase.co';
+      return { ok: configured && detail.indexOf('connected') === 0, url: url, key: key, detail: detail };
+    } catch (error) {
+      return { ok: false, url: '', key: '', detail: 'could not parse config.js' };
+    }
+  }
+
+  function head(path) {
+    return fetch(path, { method: 'HEAD', cache: 'no-store' })
+      .then(function (response) {
+        var type = response.headers.get('content-type') || '';
+        var ok = response.ok && (path.indexOf('.jpg') === -1 || type.indexOf('image') === 0);
+        return { ok: ok, status: response.status, type: type };
+      })
+      .catch(function () { return { ok: false, status: 'NETWORK', type: '' }; });
+  }
+
+  function run() {
+    list.innerHTML = '';
+    summary.className = 'summary';
+    summary.textContent = 'Checking…';
+    var checks = [];
+
+    checks.push(get('index.html').then(function (r) {
+      return makeRow('index.html', r.response && r.response.ok && text.index(r.body) ? 'Available' : 'Invalid',
+        r.response ? r.response.status : 'network error');
+    }));
+
+    checks.push(get('app.js').then(function (r) {
+      var ok = r.response && r.response.ok && text.app(r.body);
+      return makeRow('app.js', ok ? 'Available' : 'Invalid', r.response ? r.response.status : 'network error');
+    }));
+
+    checks.push(get('styles.css').then(function (r) {
+      var ok = r.response && r.response.ok && text.styles(r.body);
+      return makeRow('styles.css', ok ? 'Available' : 'Invalid', r.response ? r.response.status : 'network error');
+    }));
+
+    ['js/util.mjs', 'js/supabase-backend.mjs', 'js/pages/reports.mjs'].forEach(function (file) {
+      checks.push(get(file).then(function (r) {
+        var ok = r.response && r.response.ok && text.module(r.body);
+        return makeRow(file, ok ? 'Available' : 'Invalid', r.response ? r.response.status : 'network error');
+      }));
+    });
+
+    checks.push(head('assets/coldchain-hero.jpg').then(function (r) {
+      return makeRow('assets/coldchain-hero.jpg', r.ok ? 'Available' : 'Missing', r.status);
+    }));
+
+    var CFG = { url: '', key: '', ok: false };
+    var configPromise = get('config.js').then(function (r) {
+      CFG = parseConfig(r.body || '');
+      return makeRow('Supabase configuration',
+        CFG.ok ? 'Available' : 'Not configured', CFG.detail, CFG.ok ? 'ok' : 'warn', true);
+    });
+    checks.push(configPromise);
+
+    function authHeaders() {
+      return { apikey: CFG.key, Authorization: 'Bearer ' + CFG.key };
+    }
+
+    checks.push(configPromise.then(function () {
+      if (!CFG.ok) return makeRow('Database endpoint', 'Skipped', 'configure Supabase first', 'warn', true);
+      return fetch(CFG.url + '/auth/v1/health', { headers: authHeaders(), cache: 'no-store' })
+        .then(function (response) {
+          return response.ok
+            ? makeRow('Database endpoint', 'Available', CFG.url.replace('https://', ''), 'ok', true)
+            : makeRow('Database endpoint', 'Unreachable', 'HTTP ' + response.status, 'bad', false);
+        })
+        .catch(function () {
+          return makeRow('Database endpoint', 'Unreachable', 'network error - paused project or wrong URL', 'bad', false);
+        });
+    }));
+
+    checks.push(configPromise.then(function () {
+      if (!CFG.ok) return makeRow('Email confirmation', 'Skipped', 'configure Supabase first', 'warn', true);
+      return fetch(CFG.url + '/auth/v1/settings', { headers: authHeaders(), cache: 'no-store' })
+        .then(function (response) { return response.ok ? response.json() : null; })
+        .then(function (settings) {
+          if (!settings) return makeRow('Email confirmation', 'Unknown', 'could not read auth settings', 'warn', true);
+          return settings.mailer_autoconfirm
+            ? makeRow('Email confirmation', 'Off', 'new users can sign in immediately', 'ok', true)
+            : makeRow('Email confirmation', 'On', 'confirm users before first login', 'warn', true);
+        })
+        .catch(function () {
+          return makeRow('Email confirmation', 'Unknown', 'network error', 'warn', true);
+        });
+    }));
+
+    checks.push(configPromise.then(function () {
+      if (!CFG.ok) return makeRow('profiles table', 'Skipped', 'configure Supabase first', 'warn', true);
+      return fetch(CFG.url + '/rest/v1/profiles?select=user_id&limit=1', { headers: authHeaders(), cache: 'no-store' })
+        .then(function (response) {
+          if (response.ok) return makeRow('profiles table', 'Available', 'HTTP 200', 'ok', true);
+          if (response.status === 404) return makeRow('profiles table', 'Missing', 'run supabase/01_schema.sql', 'bad', false);
+          if (response.status === 401 || response.status === 403) {
+            return makeRow('profiles table', 'Available', 'blocked for anon by RLS (expected)', 'ok', true);
+          }
+          return makeRow('profiles table', 'Unknown', 'HTTP ' + response.status, 'warn', true);
+        })
+        .catch(function () {
+          return makeRow('profiles table', 'Unknown', 'network error', 'warn', true);
+        });
+    }));
+
+    checks.push(Promise.resolve().then(function () {
+      var ok = typeof window.supabase === 'object' && window.supabase !== null;
+      return makeRow('Supabase JS library (CDN)', ok ? 'Available' : 'Not loaded', ok ? '' : 'check internet / CDN');
+    }));
+
+    checks.push(Promise.resolve().then(function () {
+      var ok = typeof window.XLSX === 'object' && window.XLSX !== null;
+      return makeRow('Excel library (CDN)', ok ? 'Available' : 'Not loaded', ok ? '' : 'upload screens will not work');
+    }));
+
+    Promise.all(checks).then(function (results) {
+      list.innerHTML = '';
+      results.forEach(function (result) { list.appendChild(result.el); });
+      var failed = results.filter(function (result) { return !result.ok; }).length;
+      if (failed === 0) {
+        summary.className = 'summary ok';
+        summary.textContent = 'Deployment looks healthy — all checks passed.';
+      } else {
+        summary.className = 'summary bad';
+        summary.textContent = failed + ' check' + (failed === 1 ? '' : 's') + ' failed. See the rows above.';
+      }
+    });
+  }
+
+  document.getElementById('rerun').addEventListener('click', run);
+  document.getElementById('meta').textContent =
+    'Portal v' + VERSION + ' · ' + location.href + ' · ' + new Date().toLocaleString('en-IN');
+  run();
+})();
+</script>
+</body>
+</html>
