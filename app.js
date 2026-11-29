@@ -69,18 +69,13 @@ function cols(data,preferred=[]){return [...new Set([...preferred,...Object.keys
 function excelExport(data,title){if(!data.length)return alert('No data to export');if(!window.XLSX)return alert('Excel library unavailable');const w=XLSX.utils.book_new();XLSX.utils.book_append_sheet(w,XLSX.utils.json_to_sheet(data),'Data');XLSX.writeFile(w,`${title.replace(/[^a-z0-9_-]/gi,'_')}_${new Date().toISOString().slice(0,10)}.xlsx`);}
 function report(data,title,preferred=[],summary=''){currentRows=data;currentTitle=title;const c=cols(data,preferred);$('content').innerHTML=summary+panel(title,`<div class="toolbar"><input id="search" placeholder="Search any field"><button id="export">Download Excel</button></div><div id="result">${table(data,c)}</div>`);$('search').oninput=()=>{const q=$('search').value.toLowerCase();const filtered=data.filter(r=>Object.values(r).some(v=>String(v??'').toLowerCase().includes(q)));$('result').innerHTML=table(filtered,c);$('export').onclick=()=>excelExport(filtered,title);};$('export').onclick=()=>excelExport(data,title);}
 function nav(){let last='';$('nav').innerHTML=menu.filter(([k,g,section])=>allowed(k)&&(!salesOnly(k)||!isAdmin())).map(([k,label,section])=>{let heading=section!==last?`<div class="group-title">${section}</div>`:'';last=section;return heading+`<button type="button" data-menu="${k}" class="${current===k?'active':''}">${esc(label)}</button>`;}).join('');$('nav').querySelectorAll('button').forEach(b=>b.onclick=()=>openPage(b.dataset.menu));}
-async function signIn(e){e.preventDefault();const btn=$('signIn');btn.disabled=true;explicitLogin=false;me=null;showAuth(false);try{notice('Checking account…');const {error}=await db.auth.signInWithPassword({email:$('email').value.trim(),password:$('password').value});if(error)throw error;explicitLogin=true;await boot();}catch(err){explicitLogin=false;console.error(err);notice('Login Error: '+(err.message==='Failed to fetch'?'Cannot reach Supabase. Open connection-check.html to identify network, URL, or browser blocking.':err.message));}finally{btn.disabled=false;}}
+async function signIn(e){e.preventDefault();const btn=$('signIn');btn.disabled=true;explicitLogin=false;me=null;showAuth(false);try{notice('Checking account…');const {error}=await db.auth.signInWithPassword({email:$('email').value.trim(),password:$('password').value});if(error)throw error;explicitLogin=true;await boot();}catch(err){explicitLogin=false;console.error(err);notice('Login Error: '+err.message);}finally{btn.disabled=false;}}
 async function boot(){if(!explicitLogin){me=null;showAuth(false);return;}try{const {data,error}=await db.auth.getUser();if(error)throw error;if(!data.user){me=null;showAuth(false);return;}if(!$('resetForm').hidden)return;notice('Loading profile…');const profile=await db.from('profiles').select('user_id,email,role,active').eq('user_id',data.user.id).maybeSingle();if(profile.error)throw new Error('Profile query failed: '+profile.error.message);if(!profile.data)throw new Error('Profile missing. Add your user_id to public.profiles.');if(!profile.data.active)throw new Error('Profile inactive. Contact Main Admin.');if(!['main_admin','additional_admin','admin','sales'].includes(profile.data.role))throw new Error('Unsupported role: '+profile.data.role);me={...profile.data,id:profile.data.user_id};$('identity').textContent=me.email;$('roleLabel').textContent=me.role.replaceAll('_',' ').toUpperCase();$('topIdentity').textContent=me.email;$('topRole').textContent=me.role.replaceAll('_',' ').toUpperCase();showAuth(true);notice('');await openPage('overview');}catch(err){console.error('Startup:',err);explicitLogin=false;me=null;showAuth(false);notice('Login Error: '+err.message);}}
-async function openPage(k){if(!me||!allowed(k)||(isAdmin()&&salesOnly(k)))return;current=k;nav();$('sidebar').classList.remove('open');$('pageTitle').textContent=menu.find(m=>m[0]===k)?.[1]||k;status('Loading '+k+'…');try{await render(k);}catch(err){console.error(err);status('Unable to load '+k+': '+err.message,true);}}
+async function openPage(k){balanceRequestId++;if(!me||!allowed(k)||(isAdmin()&&salesOnly(k)))return;current=k;nav();$('sidebar').classList.remove('open');$('pageTitle').textContent=menu.find(m=>m[0]===k)?.[1]||k;status('Loading '+k+'…');try{await render(k);}catch(err){console.error(err);status('Unable to load '+k+': '+err.message,true);}}
 async function render(k){
  if(k==='users')return renderUserManagement();
  if(['overview','balance','details','negative','risk','reports'].includes(k)){
-  let r=await rows('hd_balances','*',250000);const negative=r.filter(x=>Number(x.available_balance)<0);const total=(key)=>r.reduce((s,x)=>s+Number(x[key]||0),0);
-  if(k==='overview')return report(r,'Dashboard Overview',['hd_code','hd_name','cfa_code','available_balance'],kpis([['Total HD',r.length],['Total Deposits',money(total('total_deposit'))],['Existing Asset Value',money(total('existing_asset_value'))],['Available Balance',money(total('available_balance'))],['Negative HDs',negative.length]]));
-  if(k==='negative'||k==='risk')return report(negative,'Negative HD Balance Alerts',['hd_code','hd_name','available_balance'],kpis([['Negative HDs',negative.length],['Negative Exposure',money(negative.reduce((s,x)=>s+Math.abs(Number(x.available_balance)),0))]]));
-  if(k==='balance')return report(r,'HD Search & Balances',['hd_code','hd_name','cfa_code','total_deposit','security_deposit','existing_asset_value','original_balance','available_balance']);
-  if(k==='details')return report(r,'HD Complete Details',['hd_code','hd_name','location','cfa_code','sdm_name','rsm_name','zsm_name','total_deposit','security_deposit','existing_asset_value','available_balance']);
-  return report(r,'Management Reports',['hd_code','hd_name','available_balance'],kpis([['HDs',r.length],['Deposit',money(total('total_deposit'))],['Balance',money(total('available_balance'))]]));
+  return renderBalancePage(k);
  }
  if(k==='assets')return report(await rows('asset_master'),'Asset Tag Details',['tag','hd_code','cooler_capacity','asset_value']);
  if(k==='capacity'){const r=await rows('asset_master');const agg=new Map();for(const a of r){const key=a.cooler_capacity||'Unspecified';const x=agg.get(key)||{capacity:key,count:0,max_price:0,total_value:0};x.count++;x.max_price=Math.max(x.max_price,Number(a.asset_value||0));x.total_value+=Number(a.asset_value||0);agg.set(key,x);}return report([...agg.values()],'Capacity-wise Cooler Summary',['capacity','count','max_price','total_value']);}
@@ -94,6 +89,44 @@ async function render(k){
  if(k==='upload')return renderUpload();
  status('Page is not configured.');
 }
+
+/* HD balances: small, ordered, server-side pages. Never request 250,000 computed rows. */
+const BALANCE_PAGE_SIZE=50;
+let balanceRequestId=0;
+async function renderBalancePage(kind, page=0, searchCode=''){
+  const requestId=++balanceRequestId;
+  const exact=String(searchCode||'').trim();
+  const negativeOnly=['negative','risk'].includes(kind);
+  const title=({overview:'Dashboard Overview',balance:'HD Search & Balances',details:'HD Complete Details',negative:'Negative HD Balance Alerts',risk:'Financial Risk Analyzer',reports:'Management Reports'})[kind]||'HD Balances';
+  const colsToShow=['hd_code','hd_name','cfa_code','total_deposit','security_deposit','existing_asset_value','original_balance','available_balance'];
+  const from=page*BALANCE_PAGE_SIZE;
+  let q=db.from('hd_balances').select('*',{count:'exact'}).order('hd_code',{ascending:true}).range(from,from+BALANCE_PAGE_SIZE-1);
+  if(exact)q=q.eq('hd_code',exact);
+  if(negativeOnly)q=q.lt('available_balance',0);
+  const {data,error,count}=await q;
+  if(requestId!==balanceRequestId||current!==kind)return;
+  if(error)throw Error('hd_balances: '+error.message);
+  const records=data||[];
+  const total=Number.isFinite(count)?count:records.length;
+  currentRows=records;currentTitle=title;
+  const sum=(key)=>records.reduce((acc,x)=>acc+Number(x[key]||0),0);
+  const summary=kpis([
+    ['Matching HDs',total.toLocaleString('en-IN')],
+    ['Page',String(page+1)],
+    ['Page Deposits',money(sum('total_deposit'))],
+    ['Page Available Balance',money(sum('available_balance'))]
+  ]);
+  const info='<p class="hint">Financial totals shown here are for the current page only, not the entire master. Search by exact HD Code for one HD. Use Download Excel to export the currently displayed page.</p>';
+  const toolbar=`<div class="toolbar"><form id="hdBalanceSearch" class="formgrid"><label>Exact HD Code<input id="hdBalanceCode" placeholder="Enter HD Code" value="${esc(exact)}"></label><button type="submit">Search HD</button><button type="button" id="hdBalanceClear">Show All</button></form></div>`;
+  const pager=`<div class="toolbar"><button id="balancePrev" ${page<=0?'disabled':''}>Previous 50</button><span>Page ${page+1} · ${records.length} shown · ${total.toLocaleString('en-IN')} matching HDs</span><button id="balanceNext" ${(from+records.length>=total||records.length===0)?'disabled':''}>Next 50</button><button id="balanceExport">Download Current Page</button></div>`;
+  $('content').innerHTML=summary+panel(title,info+toolbar+table(records,cols(records,colsToShow),BALANCE_PAGE_SIZE)+pager);
+  $('hdBalanceSearch').onsubmit=async e=>{e.preventDefault();const code=$('hdBalanceCode').value;status('Searching HD…');try{await renderBalancePage(kind,0,code);}catch(err){status('Unable to search HD: '+err.message,true);}};
+  $('hdBalanceClear').onclick=async()=>{status('Loading HD balances…');try{await renderBalancePage(kind,0,'');}catch(err){status(err.message,true);}};
+  $('balancePrev').onclick=async()=>{status('Loading previous page…');try{await renderBalancePage(kind,page-1,exact);}catch(err){status(err.message,true);}};
+  $('balanceNext').onclick=async()=>{status('Loading next page…');try{await renderBalancePage(kind,page+1,exact);}catch(err){status(err.message,true);}};
+  $('balanceExport').onclick=()=>excelExport(records,title+'_page_'+(page+1));
+}
+
 function renderCalculator(stock){$('content').insertAdjacentHTML('beforeend',panel('Cooler Request Calculator',`<p class="hint">Sales team: enter an assigned HD and CFA. Request price is derived from the maximum existing asset price for that capacity.</p><form id="requestForm" class="formgrid"><label>HD Code<input name="hd" required></label><label>CFA Code<input name="cfa" required></label><label>Capacity<select name="capacity">${capacities.map(c=>`<option>${esc(c)}</option>`).join('')}</select></label><label>Quantity<input name="quantity" type="number" min="1" step="1" required></label><button>Submit Request</button></form><p id="requestResult" aria-live="polite"></p>`));$('requestForm').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);const hd=String(f.get('hd')).trim(),cfa=String(f.get('cfa')).trim(),cap=String(f.get('capacity')),quantity=Number(f.get('quantity'));if(!Number.isSafeInteger(quantity)||quantity<1)return $('requestResult').textContent='Invalid quantity';const available=stock.filter(x=>String(x.cfa_code)===cfa&&x.cooler_capacity===cap&&String(x.stock_status).toLowerCase()==='available'&&String(x.allocation_status).toLowerCase()==='available').length;const {data,error}=await db.from('cooler_requests').insert({hd_code:hd,cfa_code:cfa,capacity:cap,quantity,requested_by:me.id}).select('id').single();$('requestResult').textContent=error?'Request failed: '+error.message:`Request submitted: ${data.id}. Currently visible available stock: ${available}. Admin approval is required.`;if(!error)e.target.reset();};}
 const headers={hd:['HD Code','HD Name','Location','CFA Code','Total Deposit','Security Deposit','SDM Name','RSM Name','ZSM Name','DD Date','DD Number','DD Value','Block'],asset:['HD Code','Asset Tag Number','Cooler Capacity','Asset Value'],stock:['Asset Tag Number','Cooler Capacity','Asset Value','Stock Receipt Date','CFA Code','CFA Name','CFA Location','Stock Status','Allocation Status'],mapping:['HD Code','CFA Code','CFA Name','CFA Location','Requester Email','CFA Email','SDM Name','SDM Email','RSM Name','RSM Email','ZSM Name','ZSM Email']};
 function excelDate(v){if(typeof v==='number'){const d=XLSX.SSF.parse_date_code(v);return d?`${d.y}-${String(d.m).padStart(2,'0')}-${String(d.d).padStart(2,'0')}`:'';}if(v instanceof Date)return v.toISOString().slice(0,10);if(!v)return '';const d=new Date(v);return Number.isNaN(+d)?String(v):d.toISOString().slice(0,10);}
