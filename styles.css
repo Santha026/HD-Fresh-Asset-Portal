@@ -588,6 +588,8 @@ label input, label select { width: 100%; color: var(--ink); font-weight: 500; }
 .error-panel { border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); background: var(--danger-soft); }
 .error-panel strong { color: var(--danger); }
 .warn-panel { border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); background: var(--warn-soft); }
+.danger-panel { border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); background: var(--danger-soft); }
+.danger-panel .hint { color: var(--danger); }
 .success-panel { border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); background: var(--ok-soft); }
 .error-list { margin: 8px 0 0; padding-left: 18px; color: var(--danger); font-size: 0.84rem; }
 .empty-state {
