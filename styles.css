@@ -590,6 +590,56 @@ label input, label select { width: 100%; color: var(--ink); font-weight: 500; }
 .warn-panel { border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); background: var(--warn-soft); }
 .danger-panel { border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); background: var(--danger-soft); }
 .danger-panel .hint { color: var(--danger); }
+
+/* 5-row x 3-column detail tables (three per HD section) */
+.info-triplet {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.info-table {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px;
+  min-width: 0;
+}
+.info-table h3 {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--muted);
+  margin: 0 0 8px;
+}
+table.kv3 { width: 100%; font-size: 0.76rem; border-collapse: collapse; }
+table.kv3 th, table.kv3 td { padding: 6px 7px; white-space: normal; border-bottom: 1px solid var(--border); }
+table.kv3 thead th {
+  position: static;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.6rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+table.kv3 tbody th { background: transparent; color: var(--muted); font-weight: 600; text-transform: none; letter-spacing: 0; }
+table.kv3 tbody tr:last-child th, table.kv3 tbody tr:last-child td { border-bottom: 0; }
+table.kv3 td { font-weight: 600; overflow-wrap: anywhere; }
+.kv3-note { color: var(--muted); font-weight: 500; }
+.alert-panel { border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
+.alert-card {
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border));
+  background: var(--danger-soft);
+  border-radius: 12px;
+  padding: 13px;
+  margin-top: 12px;
+}
+.alert-card h3 { color: var(--danger); font-size: 0.95rem; margin: 0 0 4px; }
+.ok-panel { border-color: color-mix(in srgb, var(--ok) 35%, var(--border)); }
+.mt-12 { margin-top: 12px; }
+@media (max-width: 1100px) {
+  .info-triplet { grid-template-columns: 1fr; }
+}
 .success-panel { border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); background: var(--ok-soft); }
 .error-list { margin: 8px 0 0; padding-left: 18px; color: var(--danger); font-size: 0.84rem; }
 .empty-state {
