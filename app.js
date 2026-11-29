@@ -639,9 +639,8 @@ const CAPACITIES = [
 const MENU = [
   { key: 'overview', label: 'Dashboard Overview', section: 'GENERAL' },
   { key: 'balance', label: 'HD Search & Balances', section: 'GENERAL' },
-  { key: 'details', label: 'HD Complete Details', section: 'GENERAL' },
+  { key: 'details', label: 'CFA Stock & Availability', section: 'GENERAL' },
   { key: 'capacity', label: 'Capacity-wise Cooler Summary', section: 'GENERAL' },
-  { key: 'assets', label: 'Asset Tag Details', section: 'GENERAL' },
   { key: 'negative', label: 'Negative HD Balance Alerts', section: 'GENERAL' },
   { key: 'stock', label: 'CFA Stock & Request Calculator', section: 'SALES', salesOnly: true },
   { key: 'requests', label: 'My Requests', section: 'SALES', salesOnly: true },
@@ -1002,85 +1001,426 @@ function column(key, label, format = 'text') {
   return { key, label, format };
 }
 
+/**
+ * Three compact tables, each exactly 5 rows x 3 columns
+ * (Field | Value | Detail). Used by the HD detail sections.
+ */
+function infoTriplet(groups) {
+  return `<div class="info-triplet">${(groups || []).slice(0, 3).map((group) => {
+    const rows = Array.from({ length: 5 }, (_, index) => group.rows[index] || ['', '', '']);
+    return `<section class="info-table">
+      <h3>${esc(group.title)}</h3>
+      <table class="kv3">
+        <thead><tr><th>Field</th><th>Value</th><th>Detail</th></tr></thead>
+        <tbody>${rows.map((row) => `<tr>
+          <th>${esc(row[0] ?? '')}</th>
+          <td>${esc(row[1] ?? '')}</td>
+          <td class="kv3-note">${esc(row[2] ?? '')}</td>
+        </tr>`).join('')}</tbody>
+      </table>
+    </section>`;
+  }).join('')}</div>`;
+}
+
+function moneyOrDash(value, formatter) {
+  return value === null || value === undefined || value === '' ? '\u2014' : formatter(value);
+}
+
 /* ============================== js/pages/reports.mjs ============================== */
-/* Read-only reporting pages: dashboard, balances, details, capacity, assets,
- * negative balances, financial risk, management reports, approval performance. */
+/* Reporting screens: dashboard, HD search, CFA stock & availability, negative
+ * alerts, capacity summary, risk, management report and approval performance. */
 
 
+
+const PER_ASSET_FLOOR = 2000;
+
+function possibilityCount(availableBalance) {
+  return Math.floor(Math.max(0, toNumber(availableBalance)) / PER_ASSET_FLOOR);
+}
+
+function availableAssetCount(row) {
+  return Object.values(row.capacity_available || {}).reduce((total, value) => total + toNumber(value), 0);
+}
+
+function capacityEntries(row) {
+  return Object.entries(row.capacity_counts || {})
+    .map(([capacity, assets]) => [capacity, toNumber(assets), toNumber((row.capacity_available || {})[capacity] || 0)])
+    .sort((a, b) => b[1] - a[1]);
+}
+
+function capacityTable(rows) {
+  const summary = new Map();
+  for (const row of rows) {
+    for (const [capacity, assets] of capacityEntries(row)) {
+      const entry = summary.get(capacity) || { capacity, assets: 0, available: 0 };
+      entry.assets += assets;
+      entry.available += toNumber((row.capacity_available || {})[capacity]);
+      summary.set(capacity, entry);
+    }
+  }
+  const records = [...summary.values()].sort((a, b) => b.available - a.available || b.assets - a.assets);
+  if (!records.length) return emptyState('No capacity data yet. Upload the Asset Master and CFA Stock files.');
+  return `<div class="table-scroll"><table>
+    <thead><tr><th>Capacity</th><th>Total assets</th><th>Available now</th></tr></thead>
+    <tbody>${records.map((row) => `<tr>
+      <td>${esc(row.capacity)}</td><td>${fmtNumber(row.assets)}</td><td>${fmtNumber(row.available)}</td>
+    </tr>`).join('')}</tbody></table></div>`;
+}
+
+function capacityRowsForCard(row) {
+  return capacityEntries(row).slice(0, 5).map(([capacity, assets, available]) => [
+    capacity, fmtNumber(assets), fmtNumber(available) + ' available'
+  ]);
+}
+
+function hdTriplet(row) {
+  return infoTriplet([
+    {
+      title: 'HD details',
+      rows: [
+        ['HD Code', row.hd_code, ''],
+        ['HD Name', row.hd_name || '', ''],
+        ['Location', row.location || '', ''],
+        ['RSM', row.rsm_name || '', ''],
+        ['CFA Code', row.cfa_code || '', '']
+      ]
+    },
+    {
+      title: 'Deposit & balance',
+      rows: [
+        ['Total Deposit', money(row.total_deposit), ''],
+        ['Security Deposit', money(row.security_deposit), ''],
+        ['Available Balance', money(row.available_balance), toNumber(row.available_balance) < 0 ? 'Negative' : 'Positive'],
+        ['Asset Value', money(row.existing_asset_value), ''],
+        ['Allocated Value', money(row.allocated_value), '']
+      ]
+    },
+    {
+      title: 'Assets & requirement',
+      rows: [
+        ['Total Assets', fmtNumber(row.asset_count), 'tags'],
+        ['Available Assets', fmtNumber(availableAssetCount(row)), 'stock + allocation available'],
+        ['CFA Name', row.cfa_name || '', ''],
+        ['CFA Location', row.cfa_location || '', ''],
+        ['\u20b9 2,000 Possibility', fmtNumber(possibilityCount(row.available_balance)), 'assets affordable']
+      ]
+    }
+  ]);
+}
+
+function negativeTriplet(row) {
+  return infoTriplet([
+    {
+      title: 'HD details',
+      rows: [
+        ['HD Code', row.hd_code, ''],
+        ['HD Name', row.hd_name || '', ''],
+        ['Location', row.location || '', ''],
+        ['RSM', row.rsm_name || '', ''],
+        ['CFA Code', row.cfa_code || '', '']
+      ]
+    },
+    {
+      title: 'Money position',
+      rows: [
+        ['Total Deposit', money(row.total_deposit), ''],
+        ['Security Deposit', money(row.security_deposit), ''],
+        ['Available Deposit', money(row.available_balance), 'NEGATIVE'],
+        ['Asset Value', money(row.existing_asset_value), ''],
+        ['Total Assets', fmtNumber(row.asset_count), 'tags']
+      ]
+    },
+    {
+      title: 'Capacity-wise assets',
+      rows: capacityRowsForCard(row)
+    }
+  ]);
+}
+
+function hdSearchPanel(query, total) {
+  return panel('HD Code search', `
+    <form id="hd-search-form" class="formgrid">
+      <label>Enter HD Code<input id="hd-search-input" value="${esc(query)}" placeholder="e.g. HD-1001" autocomplete="off"></label>
+      <button type="submit" class="btn">Search</button>
+      <button type="button" class="btn btn-ghost" id="hd-search-clear">Clear</button>
+    </form>
+    <p class="hint">${query
+      ? `${fmtNumber(total)} matching HD${total === 1 ? '' : 's'} - all figures below show only the selection.`
+      : 'Type an HD Code to show only that HD everywhere on this page.'}</p>`);
+}
+
+/* ------------------------------------------------------------------ */
+/* Dashboard                                                           */
+/* ------------------------------------------------------------------ */
 
 async function renderOverview(ctx, root) {
-  const rows = await ctx.backend.balances();
-  const negative = rows.filter((r) => toNumber(r.available_balance) < 0);
-  reportView(root, {
-    title: 'HD balances',
-    description: 'Available Balance = Total Deposit \u2212 Security Deposit \u2212 Existing Asset Value \u2212 Allocated Stock Value.',
-    kpisHtml: kpis([
-      { label: 'Total HDs', value: fmtNumber(rows.length) },
-      { label: 'Total deposits', value: money(sumBy(rows, 'total_deposit')) },
-      { label: 'Existing asset value', value: money(sumBy(rows, 'existing_asset_value')) },
-      { label: 'Available balance', value: money(sumBy(rows, 'available_balance')), tone: 'accent' },
+  const rows = await ctx.backend.overview();
+  let query = '';
+
+  const render = () => {
+    const needle = query.trim().toLowerCase();
+    const selected = needle
+      ? rows.filter((row) => String(row.hd_code).toLowerCase().includes(needle)
+        || String(row.hd_name || '').toLowerCase().includes(needle))
+      : rows;
+    const negative = selected.filter((row) => toNumber(row.available_balance) < 0);
+    const totalDeposit = sumBy(selected, 'total_deposit');
+    const totalSecurity = sumBy(selected, 'security_deposit');
+    const totalAvailable = sumBy(selected, 'available_balance');
+    const totalAssetValue = sumBy(selected, 'existing_asset_value');
+    const totalAssets = selected.reduce((total, row) => total + toNumber(row.asset_count), 0);
+    const availableAssets = selected.reduce((total, row) => total + availableAssetCount(row), 0);
+    const averageAvailable = selected.length ? totalAvailable / selected.length : 0;
+
+    const rsmMap = new Map();
+    for (const row of negative) {
+      const key = row.rsm_name || 'Unassigned';
+      const entry = rsmMap.get(key) || { rsm: key, count: 0, exposure: 0 };
+      entry.count += 1;
+      entry.exposure += Math.abs(toNumber(row.available_balance));
+      rsmMap.set(key, entry);
+    }
+    const rsmRows = [...rsmMap.values()].sort((a, b) => b.count - a.count);
+
+    const kpiHtml = kpis([
+      { label: 'Total HDs', value: fmtNumber(selected.length) },
+      { label: 'Total Assets', value: fmtNumber(totalAssets) },
+      { label: 'Available Assets', value: fmtNumber(availableAssets), tone: 'ok' },
+      { label: 'Total Deposit', value: money(totalDeposit) },
+      { label: 'Security Deposit', value: money(totalSecurity) },
+      { label: 'Available Amount', value: money(totalDeposit - totalSecurity - totalAssetValue) },
+      { label: 'Average Available Balance', value: money(averageAvailable) },
+      { label: 'Total Available Balance', value: money(totalAvailable), tone: 'accent' },
+      { label: '\u20b9 2,000 Possibility', value: fmtNumber(possibilityCount(totalAvailable)), note: 'assets affordable from available balance' },
       { label: 'Negative HDs', value: fmtNumber(negative.length), tone: negative.length ? 'danger' : 'ok' }
+    ]);
+
+    const detail = needle
+      ? (selected.length
+        ? selected.slice(0, 1).map((row) => panel('Selected HD', hdTriplet(row), { className: 'selected-hd' })).join('')
+        : panel('HD not found', `<p class="hint">No HD matches "${esc(query)}". Clear the search to see all HDs.</p>`, { className: 'warn-panel' }))
+      : '';
+
+    const negativeCards = negative.length
+      ? `<section class="panel alert-panel">
+          <div class="panel-head"><h2>Negative HD details</h2><span class="chip chip--critical">${fmtNumber(negative.length)} HD(s)</span></div>
+          <p class="hint">Red alert: these HDs have a negative available balance.</p>
+          ${negative.map((row) => `<article class="alert-card">
+            <h3>${esc(row.hd_code)} \u00b7 ${esc(row.hd_name || '')}</h3>
+            ${negativeTriplet(row)}
+          </article>`).join('')}
+        </section>`
+      : panel('Negative HD details', emptyState('No negative HD balances. All deposits cover the assets.'), { className: 'ok-panel' });
+
+    root.innerHTML = `
+      ${hdSearchPanel(query, selected.length)}
+      ${kpiHtml}
+      ${detail}
+      ${panel('Capacity-wise availability', `<p class="hint">Assets by cooler capacity and how many are currently available.</p>${capacityTable(selected)}`)}
+      ${panel('Negative HDs by RSM', rsmRows.length
+        ? `<div class="table-scroll"><table><thead><tr><th>RSM</th><th>Negative HDs</th><th>Exposure</th></tr></thead>
+           <tbody>${rsmRows.map((row) => `<tr><td>${esc(row.rsm)}</td><td>${fmtNumber(row.count)}</td><td>${money(row.exposure)}</td></tr>`).join('')}</tbody></table></div>`
+        : emptyState('No negative HDs for this selection.'))}
+      ${negativeCards}`;
+
+    const form = root.querySelector('#hd-search-form');
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      query = root.querySelector('#hd-search-input').value;
+      render();
+    });
+    root.querySelector('#hd-search-clear').addEventListener('click', () => {
+      query = '';
+      render();
+    });
+  };
+
+  render();
+}
+
+/* ------------------------------------------------------------------ */
+/* HD search & balances (+ asset tags)                                 */
+/* ------------------------------------------------------------------ */
+
+async function renderBalance(ctx, root) {
+  const rows = await ctx.backend.overview();
+  if (!rows.length) {
+    root.innerHTML = panel('HD search & balances', emptyState('No HD master data yet. Upload the HD Master file first.'));
+    return;
+  }
+
+  root.innerHTML = `
+    ${panel('HD search & balances', `
+      <p class="hint">Search by HD code, name, location or CFA. Click <strong>View</strong> for deposits, asset counts, capacity-wise counts and every asset tag.</p>
+      <div class="table-host"></div>`)}
+    ${panel('HD details', '<div id="hd-detail"></div>')}
+    ${panel('Asset tag details', '<div id="hd-assets"></div>')}`;
+
+  const showHd = async (row) => {
+    const detail = root.querySelector('#hd-detail');
+    const assetsHost = root.querySelector('#hd-assets');
+    detail.innerHTML = hdTriplet(row) + `<div class="mt-12">${capacityTable([row])}</div>`;
+    assetsHost.innerHTML = '<p class="hint">Loading asset tags\u2026</p>';
+    try {
+      const tags = await ctx.backend.hdAssets(row.hd_code);
+      const available = tags.filter((tag) => tag.available).length;
+      assetsHost.innerHTML = `
+        ${kpis([
+          { label: 'Asset tags', value: fmtNumber(tags.length) },
+          { label: 'Available', value: fmtNumber(available), tone: 'ok' },
+          { label: 'Total asset value', value: money(tags.reduce((total, tag) => total + toNumber(tag.value), 0)) }
+        ])}
+        <div class="table-holder"></div>`;
+      dataTable(assetsHost.querySelector('.table-holder'), {
+        rows: tags,
+        columns: [
+          column('tag', 'Asset Tag'),
+          column('capacity', 'Capacity'),
+          column('value', 'Asset Value', 'money'),
+          { key: 'available', label: 'Available', format: (tag) => (tag.available ? '<span class="chip chip--available">Available</span>' : '<span class="chip chip--allocated">Not available</span>') },
+          column('stock_status', 'Stock Status', 'status'),
+          column('allocation_status', 'Allocation', 'status')
+        ],
+        search: 'Search tags\u2026',
+        exportName: row.hd_code + ' Asset Tags',
+        emptyText: 'No asset tags for this HD.'
+      });
+    } catch (err) {
+      assetsHost.innerHTML = panel('Could not load asset tags', `<p class="hint">${esc(err.message)}</p>`, { className: 'error-panel' });
+    }
+  };
+
+  const tableHost = root.querySelector('.table-host');
+  dataTable(tableHost, {
+    rows,
+    columns: [
+      column('hd_code', 'HD Code'),
+      column('hd_name', 'HD Name'),
+      column('location', 'Location'),
+      column('cfa_code', 'CFA Code'),
+      column('cfa_name', 'CFA Name'),
+      column('cfa_location', 'CFA Location'),
+      column('total_deposit', 'Total Deposit', 'money'),
+      column('security_deposit', 'Security Deposit', 'money'),
+      column('available_balance', 'Available Balance', 'money'),
+      column('asset_count', 'Assets', 'number'),
+      { key: 'possibility', label: '\u20b9 2,000 Possibility', format: (row) => fmtNumber(possibilityCount(row.available_balance)) },
+      {
+        key: 'view',
+        label: 'View',
+        exportable: false,
+        format: (row) => `<button type="button" class="btn btn-small" data-view-hd="${esc(row.hd_code)}">View</button>`
+      }
+    ],
+    search: 'Search HD code, name, CFA\u2026',
+    exportName: 'HD Search Balances',
+    onMount(host) {
+      host.querySelectorAll('[data-view-hd]').forEach((button) => {
+        button.addEventListener('click', () => {
+          const row = rows.find((item) => item.hd_code === button.dataset.viewHd);
+          if (row) showHd(row);
+        });
+      });
+    }
+  });
+
+  showHd(rows[0]);
+}
+
+/* ------------------------------------------------------------------ */
+/* CFA stock & availability (replaces HD complete details)              */
+/* ------------------------------------------------------------------ */
+
+async function renderDetails(ctx, root) {
+  const rows = await ctx.backend.overview();
+  let latest = null;
+  try { latest = await ctx.backend.stockLatest(); } catch { /* optional */ }
+
+  reportView(root, {
+    title: 'CFA stock & availability',
+    description: 'HD, CFA contact and capacity-wise available asset counts from the latest CFA stock snapshot.',
+    kpisHtml: kpis([
+      { label: 'HDs', value: fmtNumber(rows.length) },
+      { label: 'CFAs', value: fmtNumber(new Set(rows.map((row) => row.cfa_code).filter(Boolean)).size) },
+      { label: 'Available assets', value: fmtNumber(rows.reduce((total, row) => total + availableAssetCount(row), 0)), tone: 'ok' },
+      { label: 'Latest stock upload', value: latest?.batch ? fmtDate(latest.batch.created_at) : 'None', tone: latest?.batch ? '' : 'warn' }
     ]),
     rows,
     columns: [
       column('hd_code', 'HD Code'),
       column('hd_name', 'HD Name'),
-      column('cfa_code', 'CFA'),
-      column('total_deposit', 'Total Deposit', 'money'),
-      column('existing_asset_value', 'Asset Value', 'money'),
-      column('available_balance', 'Available Balance', 'money')
+      column('location', 'Location'),
+      column('cfa_code', 'CFA Code'),
+      column('cfa_name', 'CFA Name'),
+      column('cfa_location', 'CFA Location'),
+      { key: 'available', label: 'Available Assets', format: (row) => fmtNumber(availableAssetCount(row)) },
+      {
+        key: 'capacity',
+        label: 'Capacity-wise available',
+        format: (row) => {
+          const entries = Object.entries(row.capacity_available || {}).filter(([, value]) => toNumber(value) > 0);
+          if (!entries.length) return '<span class="muted">None available</span>';
+          return entries.map(([capacity, value]) => `<span class="chip">${esc(capacity)}: ${fmtNumber(value)}</span>`).join(' ');
+        }
+      }
     ],
-    exportName: 'Dashboard Overview',
-    defaultSort: { key: 'available_balance', dir: 'asc' }
+    exportName: 'CFA Stock Availability',
+    emptyText: 'No HD/asset data yet. Upload HD Master, Asset Master and CFA Stock.'
   });
 }
 
-async function renderBalance(ctx, root) {
-  const rows = await ctx.backend.balances();
-  reportView(root, {
-    title: 'HD search & balances',
-    description: 'Search by HD code, name, CFA or person; export keeps every loaded row.',
+/* ------------------------------------------------------------------ */
+/* Negative HD alerts                                                  */
+/* ------------------------------------------------------------------ */
+
+async function renderNegative(ctx, root) {
+  const rows = (await ctx.backend.overview())
+    .filter((row) => toNumber(row.available_balance) < 0)
+    .sort((a, b) => toNumber(a.available_balance) - toNumber(b.available_balance));
+
+  root.innerHTML = `
+    ${kpis([
+      { label: 'Negative HDs', value: fmtNumber(rows.length), tone: rows.length ? 'danger' : 'ok' },
+      { label: 'Negative Exposure', value: money(rows.reduce((total, row) => total + Math.abs(toNumber(row.available_balance)), 0)), tone: 'danger' },
+      { label: 'Assets affected', value: fmtNumber(rows.reduce((total, row) => total + toNumber(row.asset_count), 0)) },
+      { label: 'RSMs affected', value: fmtNumber(new Set(rows.map((row) => row.rsm_name || 'Unassigned')).size) }
+    ])}
+    <section class="panel table-panel">
+      <div class="panel-head"><h2>Negative HD balance alerts</h2></div>
+      <p class="hint">Every HD where deposits no longer cover existing assets plus allocations.</p>
+      <div class="table-host"></div>
+    </section>
+    ${rows.length
+      ? `<section class="panel alert-panel">
+          <div class="panel-head"><h2>Negative HD details</h2><span class="chip chip--critical">RED ALERT</span></div>
+          ${rows.map((row) => `<article class="alert-card">
+            <h3>${esc(row.hd_code)} \u00b7 ${esc(row.hd_name || '')} <span class="chip chip--critical">${money(row.available_balance)}</span></h3>
+            ${negativeTriplet(row)}
+          </article>`).join('')}
+        </section>`
+      : ''}`;
+
+  dataTable(root.querySelector('.table-host'), {
     rows,
     columns: [
       column('hd_code', 'HD Code'),
       column('hd_name', 'HD Name'),
-      column('location', 'Location'),
-      column('cfa_code', 'CFA'),
-      column('total_deposit', 'Total Deposit', 'money'),
-      column('security_deposit', 'Security Deposit', 'money'),
-      column('existing_asset_value', 'Asset Value', 'money'),
-      column('original_balance', 'Original Balance', 'money'),
-      column('available_balance', 'Available Balance', 'money')
-    ],
-    exportName: 'HD Balances'
-  });
-}
-
-async function renderDetails(ctx, root) {
-  const rows = await ctx.backend.balances();
-  reportView(root, {
-    title: 'HD complete details',
-    description: 'Master fields, deposit position, DD reference and field contacts.',
-    rows,
-    columns: [
-      column('hd_code', 'HD Code'),
-      column('hd_name', 'HD Name'),
-      column('location', 'Location'),
-      column('cfa_code', 'CFA'),
-      column('sdm_name', 'SDM'),
       column('rsm_name', 'RSM'),
-      column('zsm_name', 'ZSM'),
+      column('cfa_code', 'CFA Code'),
       column('total_deposit', 'Total Deposit', 'money'),
       column('security_deposit', 'Security Deposit', 'money'),
-      column('existing_asset_value', 'Asset Value', 'money'),
-      column('available_balance', 'Available', 'money'),
-      column('dd_number', 'DD Number'),
-      column('dd_date', 'DD Date'),
-      column('block', 'Block')
+      column('available_balance', 'Available Balance', 'money'),
+      column('asset_count', 'Assets', 'number')
     ],
-    exportName: 'HD Complete Details'
+    search: 'Search negative HDs\u2026',
+    exportName: 'Negative HD Alerts',
+    emptyText: 'No negative HD balances. Every HD is funded.'
   });
 }
+
+/* ------------------------------------------------------------------ */
+/* Capacity summary, risk, management report, performance (kept)       */
+/* ------------------------------------------------------------------ */
 
 async function renderCapacity(ctx, root) {
   const assets = await ctx.backend.assets();
@@ -1114,64 +1454,8 @@ async function renderCapacity(ctx, root) {
   });
 }
 
-async function renderAssets(ctx, root) {
-  const [assets, balances] = await Promise.all([ctx.backend.assets(), ctx.backend.balances()]);
-  const names = new Map(balances.map((row) => [row.hd_code, row.hd_name]));
-  const rows = assets.map((asset) => ({ ...asset, hd_name: names.get(asset.hd_code) || '' }));
-  reportView(root, {
-    title: 'Asset tag details',
-    description: 'Every cooler tag in the asset master.',
-    kpisHtml: kpis([
-      { label: 'Tags', value: fmtNumber(rows.length) },
-      { label: 'Contractors', value: fmtNumber(new Set(rows.map((r) => r.hd_code)).size) },
-      { label: 'Asset value', value: money(sumBy(rows, 'asset_value')) }
-    ]),
-    rows,
-    columns: [
-      column('tag', 'Asset Tag'),
-      column('hd_code', 'HD Code'),
-      column('hd_name', 'HD Name'),
-      column('cooler_capacity', 'Capacity'),
-      column('asset_value', 'Asset Value', 'money')
-    ],
-    exportName: 'Asset Tag Details'
-  });
-}
-
-async function renderNegative(ctx, root) {
-  const rows = await ctx.backend.balances();
-  const negative = rows
-    .filter((row) => toNumber(row.available_balance) < 0)
-    .sort((a, b) => toNumber(a.available_balance) - toNumber(b.available_balance));
-  reportView(root, {
-    title: 'Negative HD balance alerts',
-    description: 'An HD is negative when deposits no longer cover existing assets plus allocations.',
-    kpisHtml: kpis([
-      { label: 'Negative HDs', value: fmtNumber(negative.length), tone: negative.length ? 'danger' : 'ok' },
-      {
-        label: 'Exposure',
-        value: money(negative.reduce((total, row) => total + Math.abs(toNumber(row.available_balance)), 0)),
-        tone: 'danger'
-      },
-      { label: 'HDs checked', value: fmtNumber(rows.length) }
-    ]),
-    rows: negative,
-    columns: [
-      column('hd_code', 'HD Code'),
-      column('hd_name', 'HD Name'),
-      column('cfa_code', 'CFA'),
-      column('total_deposit', 'Total Deposit', 'money'),
-      column('existing_asset_value', 'Asset Value', 'money'),
-      column('available_balance', 'Available Balance', 'money')
-    ],
-    exportName: 'Negative HD Alerts',
-    emptyText: 'No negative balances. Every HD is funded.',
-    defaultSort: { key: 'available_balance', dir: 'asc' }
-  });
-}
-
 async function renderRisk(ctx, root) {
-  const rows = await ctx.backend.balances();
+  const rows = await ctx.backend.overview();
   const assessed = rows.map((row) => {
     const total = toNumber(row.total_deposit);
     const available = toNumber(row.available_balance);
@@ -1180,7 +1464,7 @@ async function renderRisk(ctx, root) {
     return { ...row, utilisation: total > 0 ? Math.round((1 - ratio) * 100) : 0, severity };
   });
   const atRisk = assessed
-    .filter((row) => row.severity === 'Critical' || row.severity === 'Low headroom' || row.severity === 'Watch')
+    .filter((row) => ['Critical', 'Low headroom', 'Watch'].includes(row.severity))
     .sort((a, b) => toNumber(a.available_balance) - toNumber(b.available_balance));
   const critical = atRisk.filter((row) => row.severity === 'Critical');
   reportView(root, {
@@ -1189,15 +1473,8 @@ async function renderRisk(ctx, root) {
     kpisHtml: kpis([
       { label: 'Critical', value: fmtNumber(critical.length), tone: 'danger' },
       { label: 'HDs at risk', value: fmtNumber(atRisk.length), tone: 'warn' },
-      {
-        label: 'Critical exposure',
-        value: money(critical.reduce((total, row) => total + Math.abs(toNumber(row.available_balance)), 0)),
-        tone: 'danger'
-      },
-      {
-        label: 'Deposit utilisation',
-        value: fmtNumber(atRisk.length ? atRisk.reduce((total, row) => total + row.utilisation, 0) / atRisk.length : 0, 0) + '%'
-      }
+      { label: 'Critical exposure', value: money(critical.reduce((total, row) => total + Math.abs(toNumber(row.available_balance)), 0)), tone: 'danger' },
+      { label: 'Average utilisation', value: fmtNumber(atRisk.length ? atRisk.reduce((total, row) => total + row.utilisation, 0) / atRisk.length : 0) + '%' }
     ]),
     rows: atRisk,
     filters: [
@@ -1221,18 +1498,17 @@ async function renderRisk(ctx, root) {
 }
 
 async function renderReports(ctx, root) {
-  const rows = await ctx.backend.balances();
+  const rows = await ctx.backend.overview();
   const map = new Map();
   for (const row of rows) {
     const key = row.cfa_code || 'Unassigned';
     const entry = map.get(key) || {
-      cfa_code: key, hd_count: 0, total_deposit: 0, existing_asset_value: 0,
-      allocated_value: 0, available_balance: 0
+      cfa_code: key, hd_count: 0, total_deposit: 0, existing_asset_value: 0, allocated_value: 0, available_balance: 0
     };
     entry.hd_count += 1;
     entry.total_deposit += toNumber(row.total_deposit);
     entry.existing_asset_value += toNumber(row.existing_asset_value);
-    entry.allocated_value += toNumber(row.original_balance) - toNumber(row.available_balance);
+    entry.allocated_value += toNumber(row.allocated_value);
     entry.available_balance += toNumber(row.available_balance);
     map.set(key, entry);
   }
@@ -1274,9 +1550,9 @@ async function renderPerformance(ctx, root) {
     description: 'Time between a sales request and the admin decision.',
     kpisHtml: kpis([
       { label: 'Requests', value: fmtNumber(requests.length) },
-      { label: 'Pending', value: fmtNumber(requests.filter((r) => r.status === 'pending').length), tone: 'warn' },
+      { label: 'Pending', value: fmtNumber(requests.filter((row) => row.status === 'pending').length), tone: 'warn' },
       { label: 'Average decision', value: avg ? fmtNumber(avg, 1) + ' h' : '\u2014' },
-      { label: 'Approved', value: fmtNumber(requests.filter((r) => r.status === 'approved').length), tone: 'ok' }
+      { label: 'Approved', value: fmtNumber(requests.filter((row) => row.status === 'approved').length), tone: 'ok' }
     ]),
     rows,
     columns: [
@@ -1299,21 +1575,6 @@ async function renderPerformance(ctx, root) {
     exportName: 'Approval Performance'
   });
 }
-
-/* Kept as a named export for the router's convenience. */
-const reportsMeta = {
-  renderOverview,
-  renderBalance,
-  renderDetails,
-  renderCapacity,
-  renderAssets,
-  renderNegative,
-  renderRisk,
-  renderReports,
-  renderPerformance,
-  fmtDate,
-  fmtDateTime
-};
 
 /* ============================== js/pages/operations.mjs ============================== */
 /* Sales and operations pages: stock, requests, approvals, allocations,
@@ -2045,11 +2306,33 @@ function showPreview(root, ctx, { kind, file, rows, status }) {
 /* Users & roles                                                       */
 /* ------------------------------------------------------------------ */
 
+
 async function renderUsers(ctx, root) {
   const canGrantAdmin = ctx.me.role === 'main_admin';
+
   root.innerHTML = `
-    ${panel('Create user', `
-      <p class="hint">Creates a Supabase Auth user and an active linked profile through the <code>manage-users</code> Edge Function. The service-role key never reaches the browser.</p>
+    ${panel('Users', `
+      <div class="panel-head">
+        <h2>Portal users</h2>
+        <button type="button" class="btn btn-ghost" id="refresh-users">Refresh</button>
+      </div>
+      <p class="hint">Loaded from <code>profiles</code>. Role changes and activation use database functions, so they work without the Edge Function.</p>
+      <div class="table-host"></div>
+    `)}
+    ${panel('Add an existing Supabase user', `
+      <p class="hint">Create the login first in Supabase &rarr; Authentication &rarr; Users, then link it here by email. This works with no Edge Function.</p>
+      <form id="link-user" class="formgrid">
+        <label>Email<input name="email" type="email" required placeholder="employee@company.com"></label>
+        <label>Role<select name="role">
+          <option value="sales">Sales Team</option>
+          ${canGrantAdmin ? '<option value="additional_admin">Additional Admin</option>' : ''}
+        </select></label>
+        <button type="submit" class="btn">Link user</button>
+      </form>
+      <p id="link-status" class="form-message" role="status" aria-live="polite"></p>
+    `)}
+    ${panel('Create a brand-new user (optional)', `
+      <p class="hint">Creating the login itself needs the <code>manage-users</code> Edge Function. If it is not deployed, use <strong>Add an existing Supabase user</strong> above instead.</p>
       <form id="create-user" class="formgrid">
         <label>Email<input name="email" type="email" required autocomplete="off" placeholder="employee@company.com"></label>
         <label>Temporary password<input name="password" type="password" minlength="12" required autocomplete="new-password" placeholder="Minimum 12 characters"></label>
@@ -2057,21 +2340,18 @@ async function renderUsers(ctx, root) {
           <option value="sales">Sales Team</option>
           ${canGrantAdmin ? '<option value="additional_admin">Additional Admin</option>' : ''}
         </select></label>
-        <button type="submit" class="btn">Create user</button>
+        <button type="submit" class="btn btn-ghost">Create user</button>
       </form>
       <p id="user-action-status" class="form-message" role="status" aria-live="polite"></p>
-    `)}
-    <section class="panel table-panel">
-      <div class="panel-head"><h2>Users</h2><button type="button" class="btn btn-ghost" id="refresh-users">Refresh</button></div>
-      <p class="hint">Deactivating a profile blocks new sign-ins without deleting business history. Main Admin is protected.</p>
-      <div class="table-host"></div>
-    </section>`;
+    `)}`;
 
-  const status = root.querySelector('#user-action-status');
   const host = root.querySelector('.table-host');
-  const setStatus = (text, tone = '') => {
-    status.textContent = text;
-    status.className = 'form-message' + (tone ? ' ' + tone : '');
+  const linkStatus = root.querySelector('#link-status');
+  const createStatus = root.querySelector('#user-action-status');
+
+  const message = (node, text, tone = '') => {
+    node.textContent = text;
+    node.className = 'form-message' + (tone ? ' ' + tone : '');
   };
 
   const load = async () => {
@@ -2109,10 +2389,9 @@ async function renderUsers(ctx, root) {
               setBusy(button, true, 'Saving\u2026');
               try {
                 await ctx.backend.updateUser({ user_id: id, role: select.value });
-                setStatus('Role updated.', 'success');
+                toast('Role updated.');
                 await load();
               } catch (err) {
-                setStatus(err.message, 'error');
                 toast(err.message, 'error');
                 setBusy(button, false);
               }
@@ -2125,10 +2404,9 @@ async function renderUsers(ctx, root) {
               setBusy(button, true, 'Updating\u2026');
               try {
                 await ctx.backend.updateUser({ user_id: id, active: !active });
-                setStatus(active ? 'User deactivated.' : 'User activated.', 'success');
+                toast(active ? 'User deactivated.' : 'User activated.');
                 await load();
               } catch (err) {
-                setStatus(err.message, 'error');
                 toast(err.message, 'error');
                 setBusy(button, false);
               }
@@ -2138,11 +2416,34 @@ async function renderUsers(ctx, root) {
       });
     } catch (err) {
       host.innerHTML = errorPanel('Could not load users.', err.message);
-      if (err.code === 'edge-missing') {
-        host.insertAdjacentHTML('beforeend', `<div class="panel"><h3>Deploy the function</h3><pre class="code-block">supabase functions deploy manage-users --project-ref YOUR_PROJECT_REF</pre><p class="hint">Then refresh this page.</p></div>`);
+      if (/could not find the function|does not exist|schema cache/i.test(err.message || '')) {
+        host.insertAdjacentHTML('beforeend', `<div class="panel"><h3>Database update needed</h3>
+          <p class="hint">Run <code>supabase/05_performance_and_purge.sql</code> in the Supabase SQL Editor to install the user functions, then refresh.</p></div>`);
       }
     }
   };
+
+  root.querySelector('#link-user').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = event.target;
+    const button = form.querySelector('button[type="submit"]');
+    setBusy(button, true, 'Linking\u2026');
+    try {
+      await ctx.backend.linkProfile({
+        email: form.elements.email.value.trim(),
+        role: form.elements.role.value
+      });
+      message(linkStatus, 'User linked and active. They can sign in now.', 'success');
+      toast('User linked.');
+      form.reset();
+      await load();
+    } catch (err) {
+      message(linkStatus, err.message, 'error');
+      toast(err.message, 'error');
+    } finally {
+      setBusy(button, false);
+    }
+  });
 
   root.querySelector('#create-user').addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -2155,12 +2456,15 @@ async function renderUsers(ctx, root) {
         password: form.elements.password.value,
         role: form.elements.role.value
       });
-      setStatus('User created. Share the temporary password securely; they should change it after first sign-in.', 'success');
+      message(createStatus, 'User created. Share the temporary password securely.', 'success');
       toast('User created.');
       form.reset();
       await load();
     } catch (err) {
-      setStatus(err.message, 'error');
+      const hint = err.code === 'edge-missing'
+        ? ' Deploy it with: supabase functions deploy manage-users, or use "Add an existing Supabase user" above.'
+        : '';
+      message(createStatus, err.message + hint, 'error');
       toast(err.message, 'error');
     } finally {
       setBusy(button, false);
@@ -2256,7 +2560,7 @@ const HD_ROWS = [
   ['HD-1003', 'Karthik Subramani', 'Madurai East', 'CFA-MDU-01', 180000, 40000, 'M. Divya', 'P. Senthil', 'K. Prasad', 'DD-4473', '95,000'],
   ['HD-1004', 'Lakshmi Narayanan', 'Salem Town', 'CFA-SLM-01', 275000, 60000, 'M. Divya', 'P. Senthil', 'K. Prasad', 'DD-4474', '1,40,000'],
   ['HD-1005', 'Suresh Babu', 'Trichy Cantonment', 'CFA-TRY-01', 210000, 45000, 'M. Divya', 'P. Senthil', 'K. Prasad', 'DD-4475', '1,10,000'],
-  ['HD-1006', 'Anitha Mohan', 'Vellore Katpadi', 'CFA-VLR-01', 160000, 35000, 'S. Anand', 'R. Meena', 'K. Prasad', 'DD-4476', '80,000'],
+  ['HD-1006', 'Anitha Mohan', 'Vellore Katpadi', 'CFA-VLR-01', 100000, 30000, 'S. Anand', 'R. Meena', 'K. Prasad', 'DD-4476', '80,000'],
   ['HD-1007', 'Manikandan Raj', 'Chennai South', 'CFA-CHN-02', 340000, 80000, 'S. Anand', 'R. Meena', 'K. Prasad', 'DD-4477', '1,95,000'],
   ['HD-1008', 'Deepa Selvam', 'Coimbatore South', 'CFA-CBE-02', 195000, 42000, 'M. Divya', 'P. Senthil', 'K. Prasad', 'DD-4478', '1,05,000'],
   ['HD-1009', 'Vignesh Kumar', 'Madurai North', 'CFA-MDU-02', 225000, 50000, 'M. Divya', 'P. Senthil', 'K. Prasad', 'DD-4479', '1,20,000'],
@@ -2703,6 +3007,69 @@ class DemoBackend {
     return this.store.hdMaster.filter((hd) => codes === null || codes.has(hd.hd_code));
   }
 
+  overview() {
+    const assetsByHd = new Map();
+    for (const asset of this.store.assetMaster) {
+      const entry = assetsByHd.get(asset.hd_code) || { value: 0, count: 0, counts: {}, available: {} };
+      entry.value += Number(asset.asset_value || 0);
+      entry.count += 1;
+      const capacity = asset.cooler_capacity || 'Unspecified';
+      entry.counts[capacity] = (entry.counts[capacity] || 0) + 1;
+      assetsByHd.set(asset.hd_code, entry);
+    }
+
+    const latestStock = new Map();
+    for (const row of this.store.stockSnapshots) latestStock.set(row.tag, row);
+    for (const asset of this.store.assetMaster) {
+      const stock = latestStock.get(asset.tag);
+      if (!stock) continue;
+      if (String(stock.stock_status).toLowerCase() !== 'available') continue;
+      if (String(stock.allocation_status).toLowerCase() !== 'available') continue;
+      const capacity = asset.cooler_capacity || 'Unspecified';
+      const entry = assetsByHd.get(asset.hd_code);
+      entry.available[capacity] = (entry.available[capacity] || 0) + 1;
+    }
+
+    const mappingByHd = new Map(this.store.mailMapping.map((row) => [row.hd_code, row]));
+
+    return this.balances().map((row) => {
+      const summary = assetsByHd.get(row.hd_code) || { value: 0, count: 0, counts: {}, available: {} };
+      const mapping = mappingByHd.get(row.hd_code) || {};
+      return {
+        ...row,
+        cfa_name: mapping.cfa_name || '',
+        cfa_location: mapping.cfa_location || '',
+        asset_count: summary.count,
+        existing_asset_value: summary.value,
+        capacity_counts: summary.counts,
+        capacity_available: summary.available
+      };
+    });
+  }
+
+  async hdAssets(hdCode) {
+    if (!this.canViewHd(hdCode)) {
+      throw new BackendError('Access denied for HD ' + hdCode, { code: 'rls' });
+    }
+    const latestStock = new Map();
+    for (const row of this.store.stockSnapshots) latestStock.set(row.tag, row);
+    return this.store.assetMaster
+      .filter((asset) => asset.hd_code === hdCode)
+      .map((asset) => {
+        const stock = latestStock.get(asset.tag);
+        return {
+          tag: asset.tag,
+          capacity: asset.cooler_capacity || 'Unspecified',
+          value: Number(asset.asset_value || 0),
+          available: Boolean(stock
+            && String(stock.stock_status).toLowerCase() === 'available'
+            && String(stock.allocation_status).toLowerCase() === 'available'),
+          stock_status: stock?.stock_status || '',
+          allocation_status: stock?.allocation_status || ''
+        };
+      });
+  }
+
   assets() {
     const codes = this.visibleHdCodes();
     return this.store.assetMaster.filter((asset) => codes === null || codes.has(asset.hd_code));
@@ -3116,6 +3483,25 @@ class DemoBackend {
     return { ok: true };
   }
 
+  async linkProfile({ email, role }) {
+    this.requireAdmin();
+    const clean = String(email || '').trim().toLowerCase();
+    const wanted = String(role || 'sales');
+    if (!['sales', 'additional_admin'].includes(wanted)) throw new BackendError('Role not permitted.', { code: 'validation' });
+    if (wanted === 'additional_admin' && this.me.role !== 'main_admin') {
+      throw new BackendError('Only Main Admin can grant Additional Admin.', { code: 'rls' });
+    }
+    const target = this.store.profiles.find((p) => p.email.toLowerCase() === clean);
+    if (!target) {
+      throw new BackendError(`No Supabase Auth user with email ${clean}. Create the user under Authentication -> Users first.`, { code: 'notfound' });
+    }
+    if (target.role === 'main_admin') throw new BackendError('Main Admin is protected.', { code: 'rls' });
+    target.role = wanted;
+    target.active = true;
+    this.addAudit('link_profile', { email: clean, role: wanted });
+    return { ok: true, user_id: target.user_id, email: clean, role: wanted };
+  }
+
   /* ---------------- helpers ---------------- */
 
   addAudit(action, details) {
@@ -3243,6 +3629,71 @@ class SupabaseBackend {
 
   hdMaster() {
     return this.rows('hd_master', '*', { order: { column: 'hd_code' } });
+  }
+
+  /**
+   * One row per HD with balances, CFA contacts, asset counts and capacity
+   * availability. Uses the fast RPC when 05_performance_and_purge.sql is
+   * installed, otherwise assembles the same shape from the tables.
+   */
+  async overview() {
+    const { data, error } = await this.db.rpc('portal_hd_overview');
+    if (!error) return data || [];
+    const missing = error.code === 'PGRST202'
+      || /could not find the function|function .* does not exist/i.test(error.message || '');
+    if (!missing) throw translateError(error, 'portal_hd_overview');
+
+    const [balances, assets, mappings] = await Promise.all([
+      this.balances(), this.assets(), this.mappings()
+    ]);
+    const mappingByHd = new Map(mappings.map((row) => [row.hd_code, row]));
+    const summaries = new Map();
+    for (const asset of assets) {
+      const entry = summaries.get(asset.hd_code) || { value: 0, count: 0, capacity: {} };
+      entry.value += Number(asset.asset_value || 0);
+      entry.count += 1;
+      const key = asset.cooler_capacity || 'Unspecified';
+      entry.capacity[key] = (entry.capacity[key] || 0) + 1;
+      summaries.set(asset.hd_code, entry);
+    }
+    return balances.map((row) => {
+      const summary = summaries.get(row.hd_code) || { value: 0, count: 0, capacity: {} };
+      const mapping = mappingByHd.get(row.hd_code) || {};
+      return {
+        ...row,
+        cfa_name: mapping.cfa_name || '',
+        cfa_location: mapping.cfa_location || '',
+        asset_count: summary.count,
+        existing_asset_value: summary.value,
+        capacity_counts: summary.capacity,
+        capacity_available: {}
+      };
+    });
+  }
+
+  async hdAssets(hdCode) {
+    const { data, error } = await this.db.rpc('portal_hd_assets', { p_hd: hdCode });
+    if (!error) return data || [];
+    const missing = error.code === 'PGRST202'
+      || /could not find the function|function .* does not exist/i.test(error.message || '');
+    if (!missing) throw translateError(error, 'portal_hd_assets');
+
+    const [assets, latest] = await Promise.all([this.assets(), this.stockLatest().catch(() => ({ rows: [] }))]);
+    const stock = new Map(latest.rows.map((row) => [row.tag, row]));
+    return assets
+      .filter((asset) => asset.hd_code === hdCode)
+      .map((asset) => {
+        const row = stock.get(asset.tag);
+        return {
+          tag: asset.tag,
+          capacity: asset.cooler_capacity || 'Unspecified',
+          value: Number(asset.asset_value || 0),
+          available: Boolean(row && String(row.stock_status).toLowerCase() === 'available'
+            && String(row.allocation_status).toLowerCase() === 'available'),
+          stock_status: row?.stock_status || '',
+          allocation_status: row?.allocation_status || ''
+        };
+      });
   }
 
   assets() {
@@ -3411,16 +3862,36 @@ class SupabaseBackend {
     return body;
   }
 
-  listUsers() {
+  async listUsers() {
+    const { data, error } = await this.db.rpc('portal_list_profiles');
+    if (!error) return { users: data || [] };
+    const missing = error.code === 'PGRST202'
+      || /could not find the function|function .* does not exist/i.test(error.message || '');
+    if (!missing) throw translateError(error, 'profiles');
     return this.usersCall('list');
   }
 
-  createUser({ email, password, role }) {
+  async createUser({ email, password, role }) {
     return this.usersCall('create', { email, password, role });
   }
 
-  updateUser({ user_id, role, active }) {
+  async updateUser({ user_id, role, active }) {
+    const { data, error } = await this.db.rpc('portal_set_profile', {
+      p_user: user_id,
+      p_role: role ?? null,
+      p_active: typeof active === 'boolean' ? active : null
+    });
+    if (!error) return data;
+    const missing = error.code === 'PGRST202'
+      || /could not find the function|function .* does not exist/i.test(error.message || '');
+    if (!missing) throw translateError(error);
     return this.usersCall('update', { user_id, role, active });
+  }
+
+  async linkProfile({ email, role }) {
+    const { data, error } = await this.db.rpc('portal_link_profile', { p_email: email, p_role: role });
+    if (error) throw translateError(error);
+    return data;
   }
 }
 
@@ -3445,7 +3916,6 @@ const ROUTES = {
   balance: renderBalance,
   details: renderDetails,
   capacity: renderCapacity,
-  assets: renderAssets,
   negative: renderNegative,
   risk: renderRisk,
   reports: renderReports,
