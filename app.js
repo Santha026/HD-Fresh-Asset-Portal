@@ -668,11 +668,11 @@ function panel(title, body, { className = '', actions = '' } = {}) {
   </section>`;
 }
 
-function kpis(items) {
-  return `<div class="kpis">${items.map((item) => `
+function kpis(items, extraClass = '') {
+  return `<div class="kpis${extraClass ? ' ' + extraClass : ''}">${items.map((item) => `
     <div class="kpi${item.tone ? ' kpi--' + esc(item.tone) : ''}">
-      <span>${esc(item.label)}</span>
-      <strong>${esc(item.value)}</strong>
+      <span title="${esc(item.label)}">${esc(item.label)}</span>
+      <strong title="${esc(item.value)}">${esc(item.value)}</strong>
       ${item.note ? `<small>${esc(item.note)}</small>` : ''}
     </div>`).join('')}</div>`;
 }
@@ -727,6 +727,78 @@ function setBusy(button, busy, label = 'Working\u2026') {
     if (button.dataset.label) button.textContent = button.dataset.label;
     button.disabled = false;
   }
+}
+
+/**
+ * Two side-by-side tables, each with 15 rows x 3 columns, 30 records per page,
+ * with Previous/Next pagination. Used for asset tags, negative HDs and the
+ * capacity-wise HD/tag tables.
+ */
+function dualPagedTables(host, options) {
+  const {
+    rows: initialRows = [],
+    columns,
+    perTable = 15,
+    emptyText = 'No records available.'
+  } = options;
+  const pageSize = perTable * 2;
+  let rows = initialRows.slice();
+  let page = 0;
+
+  const head = columns.map((c) => `<th>${esc(c.label)}</th>`).join('');
+  host.innerHTML = `<div class="dual-block">
+    <div class="dual-tables">
+      <div class="table-scroll"><table class="compact"><thead><tr>${head}</tr></thead><tbody data-side="left"></tbody></table></div>
+      <div class="table-scroll"><table class="compact"><thead><tr>${head}</tr></thead><tbody data-side="right"></tbody></table></div>
+    </div>
+    <div class="pager">
+      <button type="button" class="btn btn-ghost" data-prev>Previous</button>
+      <span class="pager-info" aria-live="polite"></span>
+      <button type="button" class="btn btn-ghost" data-next>Next</button>
+      <span class="pager-total"></span>
+    </div>
+  </div>`;
+
+  const leftBody = host.querySelector('[data-side="left"]');
+  const rightBody = host.querySelector('[data-side="right"]');
+  const info = host.querySelector('.pager-info');
+  const totalEl = host.querySelector('.pager-total');
+  const prev = host.querySelector('[data-prev]');
+  const next = host.querySelector('[data-next]');
+
+  const cell = (column, row) => (typeof column.format === 'function'
+    ? column.format(row)
+    : (FORMATTERS[column.format] || FORMATTERS.text)(row[column.key]));
+
+  const bodyHtml = (slice) => (slice.length
+    ? slice.map((row) => `<tr>${columns.map((column) => `<td>${cell(column, row)}</td>`).join('')}</tr>`).join('')
+    : `<tr><td colspan="${columns.length}" class="table-empty">${esc(emptyText)}</td></tr>`);
+
+  const render = () => {
+    const pages = Math.max(1, Math.ceil(rows.length / pageSize));
+    if (page > pages - 1) page = pages - 1;
+    const slice = rows.slice(page * pageSize, page * pageSize + pageSize);
+    leftBody.innerHTML = bodyHtml(slice.slice(0, perTable));
+    rightBody.innerHTML = bodyHtml(slice.slice(perTable, pageSize));
+    info.textContent = `Page ${page + 1} of ${pages}`;
+    totalEl.textContent = `${fmtNumber(rows.length)} record${rows.length === 1 ? '' : 's'}`;
+    prev.disabled = page === 0;
+    next.disabled = page >= pages - 1;
+  };
+
+  prev.addEventListener('click', () => { if (page > 0) { page -= 1; render(); } });
+  next.addEventListener('click', () => { page += 1; render(); });
+  render();
+
+  return {
+    setRows(nextRows) {
+      rows = (nextRows || []).slice();
+      page = 0;
+      render();
+    },
+    getPage: () => page,
+    getRows: () => rows.slice()
+  };
 }
 
 /** Small promise-based text prompt used for dispatch references. */
@@ -1027,134 +1099,92 @@ function moneyOrDash(value, formatter) {
 }
 
 /* ============================== js/pages/reports.mjs ============================== */
-/* Reporting screens: dashboard, HD search, CFA stock & availability, negative
- * alerts, capacity summary, risk, management report and approval performance. */
+/* Reporting screens implementing the v2.6 layout. */
 
 
 
-const PER_ASSET_FLOOR = 2000;
 
-function possibilityCount(availableBalance) {
-  return Math.floor(Math.max(0, toNumber(availableBalance)) / PER_ASSET_FLOOR);
+const FLOOR = 2000;
+
+function possibility(value) {
+  return Math.floor(Math.max(0, toNumber(value)) / FLOOR);
 }
 
-function availableAssetCount(row) {
+function freezer(row) {
+  return toNumber(row.freezer_deposit);
+}
+
+function availableAssets(row) {
   return Object.values(row.capacity_available || {}).reduce((total, value) => total + toNumber(value), 0);
 }
 
-function capacityEntries(row) {
-  return Object.entries(row.capacity_counts || {})
-    .map(([capacity, assets]) => [capacity, toNumber(assets), toNumber((row.capacity_available || {})[capacity] || 0)])
-    .sort((a, b) => b[1] - a[1]);
+function detailCard(title, items) {
+  return `<section class="detail-card">
+    <h3>${esc(title)}</h3>
+    <dl>${items.map(([label, value]) => `<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>
+  </section>`;
 }
 
-function capacityTable(rows) {
-  const summary = new Map();
-  for (const row of rows) {
-    for (const [capacity, assets] of capacityEntries(row)) {
-      const entry = summary.get(capacity) || { capacity, assets: 0, available: 0 };
-      entry.assets += assets;
-      entry.available += toNumber((row.capacity_available || {})[capacity]);
-      summary.set(capacity, entry);
-    }
+function detailGrid(cards) {
+  return `<div class="detail-grid">${cards.join('')}</div>`;
+}
+
+function capacityStock(stock, cfa) {
+  const map = new Map();
+  for (const row of stock) {
+    if (row.cfa_code !== cfa) continue;
+    map.set(row.capacity, (map.get(row.capacity) || 0) + toNumber(row.available_count));
   }
-  const records = [...summary.values()].sort((a, b) => b.available - a.available || b.assets - a.assets);
-  if (!records.length) return emptyState('No capacity data yet. Upload the Asset Master and CFA Stock files.');
-  return `<div class="table-scroll"><table>
-    <thead><tr><th>Capacity</th><th>Total assets</th><th>Available now</th></tr></thead>
-    <tbody>${records.map((row) => `<tr>
-      <td>${esc(row.capacity)}</td><td>${fmtNumber(row.assets)}</td><td>${fmtNumber(row.available)}</td>
-    </tr>`).join('')}</tbody></table></div>`;
+  return map;
 }
 
-function capacityRowsForCard(row) {
-  return capacityEntries(row).slice(0, 5).map(([capacity, assets, available]) => [
-    capacity, fmtNumber(assets), fmtNumber(available) + ' available'
+function requestTotals(requests) {
+  const map = new Map();
+  for (const request of requests) {
+    const entry = map.get(request.hd_code) || { requested: 0, approved: 0, pending: 0 };
+    entry.requested += toNumber(request.quantity);
+    if (request.status === 'approved') entry.approved += toNumber(request.quantity);
+    if (request.status === 'pending') entry.pending += toNumber(request.quantity);
+    map.set(request.hd_code, entry);
+  }
+  return map;
+}
+
+function hdDetailCards(row, stock, requests) {
+  const cfaAvailable = [...capacityStock(stock, row.cfa_code).values()].reduce((total, value) => total + value, 0);
+  const totals = requests.get(row.hd_code) || { requested: 0, approved: 0, pending: 0 };
+  return detailGrid([
+    detailCard('CFA details', [
+      ['CFA Code', row.cfa_code || ''],
+      ['CFA Name', row.cfa_name || ''],
+      ['CFA Location', row.cfa_location || ''],
+      ['Available Stock Count', fmtNumber(cfaAvailable)]
+    ]),
+    detailCard('Deposit & balance', [
+      ['Total Deposit', money(row.total_deposit)],
+      ['Security Deposit', money(row.security_deposit)],
+      ['Freezer Deposit', money(freezer(row))],
+      ['Existing Asset Value', money(row.existing_asset_value)],
+      ['Original HD Balance', money(row.original_balance)],
+      ['Available HD Balance', money(row.available_balance)]
+    ]),
+    detailCard('Assets & requirement', [
+      ['Existing Asset Count', fmtNumber(row.asset_count)],
+      ['Requested Cooler Quantity', fmtNumber(totals.requested)],
+      ['Approved Cooler Quantity', fmtNumber(totals.approved)],
+      ['Pending Requirement Quantity', fmtNumber(totals.pending)]
+    ])
   ]);
-}
-
-function hdTriplet(row) {
-  return infoTriplet([
-    {
-      title: 'HD details',
-      rows: [
-        ['HD Code', row.hd_code, ''],
-        ['HD Name', row.hd_name || '', ''],
-        ['Location', row.location || '', ''],
-        ['RSM', row.rsm_name || '', ''],
-        ['CFA Code', row.cfa_code || '', '']
-      ]
-    },
-    {
-      title: 'Deposit & balance',
-      rows: [
-        ['Total Deposit', money(row.total_deposit), ''],
-        ['Security Deposit', money(row.security_deposit), ''],
-        ['Available Balance', money(row.available_balance), toNumber(row.available_balance) < 0 ? 'Negative' : 'Positive'],
-        ['Asset Value', money(row.existing_asset_value), ''],
-        ['Allocated Value', money(row.allocated_value), '']
-      ]
-    },
-    {
-      title: 'Assets & requirement',
-      rows: [
-        ['Total Assets', fmtNumber(row.asset_count), 'tags'],
-        ['Available Assets', fmtNumber(availableAssetCount(row)), 'stock + allocation available'],
-        ['CFA Name', row.cfa_name || '', ''],
-        ['CFA Location', row.cfa_location || '', ''],
-        ['\u20b9 2,000 Possibility', fmtNumber(possibilityCount(row.available_balance)), 'assets affordable']
-      ]
-    }
-  ]);
-}
-
-function negativeTriplet(row) {
-  return infoTriplet([
-    {
-      title: 'HD details',
-      rows: [
-        ['HD Code', row.hd_code, ''],
-        ['HD Name', row.hd_name || '', ''],
-        ['Location', row.location || '', ''],
-        ['RSM', row.rsm_name || '', ''],
-        ['CFA Code', row.cfa_code || '', '']
-      ]
-    },
-    {
-      title: 'Money position',
-      rows: [
-        ['Total Deposit', money(row.total_deposit), ''],
-        ['Security Deposit', money(row.security_deposit), ''],
-        ['Available Deposit', money(row.available_balance), 'NEGATIVE'],
-        ['Asset Value', money(row.existing_asset_value), ''],
-        ['Total Assets', fmtNumber(row.asset_count), 'tags']
-      ]
-    },
-    {
-      title: 'Capacity-wise assets',
-      rows: capacityRowsForCard(row)
-    }
-  ]);
-}
-
-function hdSearchPanel(query, total) {
-  return panel('HD Code search', `
-    <form id="hd-search-form" class="formgrid">
-      <label>Enter HD Code<input id="hd-search-input" value="${esc(query)}" placeholder="e.g. HD-1001" autocomplete="off"></label>
-      <button type="submit" class="btn">Search</button>
-      <button type="button" class="btn btn-ghost" id="hd-search-clear">Clear</button>
-    </form>
-    <p class="hint">${query
-      ? `${fmtNumber(total)} matching HD${total === 1 ? '' : 's'} - all figures below show only the selection.`
-      : 'Type an HD Code to show only that HD everywhere on this page.'}</p>`);
 }
 
 /* ------------------------------------------------------------------ */
-/* Dashboard                                                           */
+/* Dashboard & Review                                                  */
 /* ------------------------------------------------------------------ */
 
 async function renderOverview(ctx, root) {
   const rows = await ctx.backend.overview();
+  const stock = await ctx.backend.cfaStock().catch(() => []);
+  const requests = requestTotals(await Promise.resolve(ctx.backend.requests()).catch(() => []));
   let query = '';
 
   const render = () => {
@@ -1166,80 +1196,72 @@ async function renderOverview(ctx, root) {
     const negative = selected.filter((row) => toNumber(row.available_balance) < 0);
     const totalDeposit = sumBy(selected, 'total_deposit');
     const totalSecurity = sumBy(selected, 'security_deposit');
-    const totalAvailable = sumBy(selected, 'available_balance');
+    const totalFreezer = selected.reduce((total, row) => total + freezer(row), 0);
     const totalAssetValue = sumBy(selected, 'existing_asset_value');
+    const totalAvailable = sumBy(selected, 'available_balance');
     const totalAssets = selected.reduce((total, row) => total + toNumber(row.asset_count), 0);
-    const availableAssets = selected.reduce((total, row) => total + availableAssetCount(row), 0);
-    const averageAvailable = selected.length ? totalAvailable / selected.length : 0;
-
-    const rsmMap = new Map();
-    for (const row of negative) {
-      const key = row.rsm_name || 'Unassigned';
-      const entry = rsmMap.get(key) || { rsm: key, count: 0, exposure: 0 };
-      entry.count += 1;
-      entry.exposure += Math.abs(toNumber(row.available_balance));
-      rsmMap.set(key, entry);
-    }
-    const rsmRows = [...rsmMap.values()].sort((a, b) => b.count - a.count);
+    const availableCount = selected.reduce((total, row) => total + availableAssets(row), 0);
+    const pendingCount = [...requests.entries()]
+      .filter(([code]) => selected.some((row) => row.hd_code === code))
+      .reduce((total, [, value]) => total + value.pending, 0);
 
     const kpiHtml = kpis([
       { label: 'Total HDs', value: fmtNumber(selected.length) },
       { label: 'Total Assets', value: fmtNumber(totalAssets) },
-      { label: 'Available Assets', value: fmtNumber(availableAssets), tone: 'ok' },
+      { label: 'Available Assets', value: fmtNumber(availableCount), tone: 'ok' },
       { label: 'Total Deposit', value: money(totalDeposit) },
       { label: 'Security Deposit', value: money(totalSecurity) },
-      { label: 'Available Amount', value: money(totalDeposit - totalSecurity - totalAssetValue) },
-      { label: 'Average Available Balance', value: money(averageAvailable) },
+      { label: 'Freezer Deposit', value: money(totalFreezer) },
+      { label: 'Available Amount', value: money(totalDeposit - totalSecurity - totalFreezer - totalAssetValue) },
+      { label: 'Average Available Balance', value: money(selected.length ? totalAvailable / selected.length : 0) },
       { label: 'Total Available Balance', value: money(totalAvailable), tone: 'accent' },
-      { label: '\u20b9 2,000 Possibility', value: fmtNumber(possibilityCount(totalAvailable)), note: 'assets affordable from available balance' },
-      { label: 'Negative HDs', value: fmtNumber(negative.length), tone: negative.length ? 'danger' : 'ok' }
-    ]);
+      { label: '\u20b9 2,000 Possibility', value: fmtNumber(possibility(totalAvailable)), note: 'assets affordable' },
+      { label: 'Negative HDs', value: fmtNumber(negative.length), tone: negative.length ? 'danger' : 'ok' },
+      { label: 'Pending Requests', value: fmtNumber(pendingCount), note: 'cooler quantity' }
+    ], 'kpis--6');
 
-    const detail = needle
-      ? (selected.length
-        ? selected.slice(0, 1).map((row) => panel('Selected HD', hdTriplet(row), { className: 'selected-hd' })).join('')
-        : panel('HD not found', `<p class="hint">No HD matches "${esc(query)}". Clear the search to see all HDs.</p>`, { className: 'warn-panel' }))
-      : '';
+    const searchPanel = panel('HD Code search', `
+      <form id="hd-search-form" class="formgrid">
+        <label>HD Code / HD Name<input id="hd-search-input" value="${esc(query)}" placeholder="e.g. 1012929" autocomplete="off"></label>
+        <button type="submit" class="btn">Search</button>
+        <button type="button" class="btn btn-ghost" id="hd-search-clear">Clear</button>
+      </form>
+      <p class="hint">${needle
+        ? `${fmtNumber(selected.length)} matching HD${selected.length === 1 ? '' : 's'}.`
+        : 'Enter an HD code to show its CFA, deposit and requirement details below.'}</p>`);
 
-    const negativeCards = negative.length
-      ? `<section class="panel alert-panel">
-          <div class="panel-head"><h2>Negative HD details</h2><span class="chip chip--critical">${fmtNumber(negative.length)} HD(s)</span></div>
-          <p class="hint">Red alert: these HDs have a negative available balance.</p>
-          ${negative.map((row) => `<article class="alert-card">
-            <h3>${esc(row.hd_code)} \u00b7 ${esc(row.hd_name || '')}</h3>
-            ${negativeTriplet(row)}
-          </article>`).join('')}
-        </section>`
-      : panel('Negative HD details', emptyState('No negative HD balances. All deposits cover the assets.'), { className: 'ok-panel' });
+    let detail = '';
+    let capacity = '';
+    if (needle) {
+      if (selected.length) {
+        const row = selected[0];
+        detail = panel(`Selected HD \u00b7 ${row.hd_code}`, hdDetailCards(row, stock, requests));
+        const counts = capacityStock(stock, row.cfa_code);
+        capacity = panel(`Capacity-wise availability \u00b7 CFA ${row.cfa_code || ''}`, `
+          <p class="hint">Available stock for this HD's CFA only (${esc(row.cfa_name || row.cfa_code || '')}).</p>
+          <div class="table-scroll"><table class="compact">
+            <thead><tr><th>Capacity</th><th>Available Stock</th></tr></thead>
+            <tbody>${CAPACITIES.map((cap) => `<tr><td>${esc(cap)}</td><td>${fmtNumber(counts.get(cap) || 0)}</td></tr>`).join('')}</tbody>
+          </table></div>`);
+      } else {
+        detail = panel('HD not found', `<p class="hint">No HD matches "${esc(query)}".</p>`, { className: 'warn-panel' });
+      }
+    }
 
-    root.innerHTML = `
-      ${hdSearchPanel(query, selected.length)}
-      ${kpiHtml}
-      ${detail}
-      ${panel('Capacity-wise availability', `<p class="hint">Assets by cooler capacity and how many are currently available.</p>${capacityTable(selected)}`)}
-      ${panel('Negative HDs by RSM', rsmRows.length
-        ? `<div class="table-scroll"><table><thead><tr><th>RSM</th><th>Negative HDs</th><th>Exposure</th></tr></thead>
-           <tbody>${rsmRows.map((row) => `<tr><td>${esc(row.rsm)}</td><td>${fmtNumber(row.count)}</td><td>${money(row.exposure)}</td></tr>`).join('')}</tbody></table></div>`
-        : emptyState('No negative HDs for this selection.'))}
-      ${negativeCards}`;
-
-    const form = root.querySelector('#hd-search-form');
-    form.addEventListener('submit', (event) => {
+    root.innerHTML = `${searchPanel}${kpiHtml}${detail}${capacity}`;
+    root.querySelector('#hd-search-form').addEventListener('submit', (event) => {
       event.preventDefault();
       query = root.querySelector('#hd-search-input').value;
       render();
     });
-    root.querySelector('#hd-search-clear').addEventListener('click', () => {
-      query = '';
-      render();
-    });
+    root.querySelector('#hd-search-clear').addEventListener('click', () => { query = ''; render(); });
   };
 
   render();
 }
 
 /* ------------------------------------------------------------------ */
-/* HD search & balances (+ asset tags)                                 */
+/* HD Search & Balance                                                 */
 /* ------------------------------------------------------------------ */
 
 async function renderBalance(ctx, root) {
@@ -1248,50 +1270,71 @@ async function renderBalance(ctx, root) {
     root.innerHTML = panel('HD search & balances', emptyState('No HD master data yet. Upload the HD Master file first.'));
     return;
   }
+  const requests = requestTotals(await Promise.resolve(ctx.backend.requests()).catch(() => []));
 
   root.innerHTML = `
     ${panel('HD search & balances', `
-      <p class="hint">Search by HD code, name, location or CFA. Click <strong>View</strong> for deposits, asset counts, capacity-wise counts and every asset tag.</p>
+      <p class="hint">Search by HD Code or HD Name, then click <strong>View</strong> for full details and asset tags.</p>
       <div class="table-host"></div>`)}
-    ${panel('HD details', '<div id="hd-detail"></div>')}
-    ${panel('Asset tag details', '<div id="hd-assets"></div>')}`;
+    <div id="hd-detail" hidden></div>`;
+
+  const detailHost = root.querySelector('#hd-detail');
 
   const showHd = async (row) => {
-    const detail = root.querySelector('#hd-detail');
-    const assetsHost = root.querySelector('#hd-assets');
-    detail.innerHTML = hdTriplet(row) + `<div class="mt-12">${capacityTable([row])}</div>`;
-    assetsHost.innerHTML = '<p class="hint">Loading asset tags\u2026</p>';
+    detailHost.hidden = false;
+    detailHost.innerHTML = `
+      ${panel(`HD Details \u00b7 ${row.hd_code}`, detailGrid([
+        detailCard('HD details', [
+          ['HD Code', row.hd_code],
+          ['HD Name', row.hd_name || ''],
+          ['HD Location', row.location || ''],
+          ['RSM Name', row.rsm_name || ''],
+          ['ZSM Name', row.zsm_name || ''],
+          ['SDM Name', row.sdm_name || ''],
+          ['CFA Code', row.cfa_code || ''],
+          ['CFA Name', row.cfa_name || ''],
+          ['CFA Location', row.cfa_location || '']
+        ]),
+        detailCard('Deposit & balance', [
+          ['Total Deposit', money(row.total_deposit)],
+          ['Security Deposit', money(row.security_deposit)],
+          ['Freezer Deposit', money(freezer(row))],
+          ['Existing Asset Value', money(row.existing_asset_value)],
+          ['Original HD Balance', money(row.original_balance)],
+          ['Available HD Balance', money(row.available_balance)]
+        ]),
+        detailCard('Assets & requirement', [
+          ['Existing Asset Count', fmtNumber(row.asset_count)],
+          ['Requested Cooler Quantity', fmtNumber((requests.get(row.hd_code) || {}).requested || 0)],
+          ['Approved Cooler Quantity', fmtNumber((requests.get(row.hd_code) || {}).approved || 0)],
+          ['Pending Requirement Quantity', fmtNumber((requests.get(row.hd_code) || {}).pending || 0)]
+        ])
+      ]))}
+      ${panel('Asset Tag Details', '<div id="asset-dual"><p class="hint">Loading asset tags\u2026</p></div>')}`;
+
     try {
       const tags = await ctx.backend.hdAssets(row.hd_code);
-      const available = tags.filter((tag) => tag.available).length;
-      assetsHost.innerHTML = `
-        ${kpis([
-          { label: 'Asset tags', value: fmtNumber(tags.length) },
-          { label: 'Available', value: fmtNumber(available), tone: 'ok' },
-          { label: 'Total asset value', value: money(tags.reduce((total, tag) => total + toNumber(tag.value), 0)) }
-        ])}
-        <div class="table-holder"></div>`;
-      dataTable(assetsHost.querySelector('.table-holder'), {
-        rows: tags,
+      const holder = root.querySelector('#asset-dual');
+      holder.innerHTML = '';
+      dualPagedTables(holder, {
+        rows: tags.map((tag) => ({
+          tag: tag.tag,
+          capacity: tag.capacity,
+          value: money(tag.value)
+        })),
         columns: [
           column('tag', 'Asset Tag'),
           column('capacity', 'Capacity'),
-          column('value', 'Asset Value', 'money'),
-          { key: 'available', label: 'Available', format: (tag) => (tag.available ? '<span class="chip chip--available">Available</span>' : '<span class="chip chip--allocated">Not available</span>') },
-          column('stock_status', 'Stock Status', 'status'),
-          column('allocation_status', 'Allocation', 'status')
+          column('value', 'Asset Value')
         ],
-        search: 'Search tags\u2026',
-        exportName: row.hd_code + ' Asset Tags',
         emptyText: 'No asset tags for this HD.'
       });
     } catch (err) {
-      assetsHost.innerHTML = panel('Could not load asset tags', `<p class="hint">${esc(err.message)}</p>`, { className: 'error-panel' });
+      root.querySelector('#asset-dual').innerHTML = emptyState('Could not load asset tags: ' + err.message);
     }
   };
 
-  const tableHost = root.querySelector('.table-host');
-  dataTable(tableHost, {
+  dataTable(root.querySelector('.table-host'), {
     rows,
     columns: [
       column('hd_code', 'HD Code'),
@@ -1300,20 +1343,15 @@ async function renderBalance(ctx, root) {
       column('cfa_code', 'CFA Code'),
       column('cfa_name', 'CFA Name'),
       column('cfa_location', 'CFA Location'),
-      column('total_deposit', 'Total Deposit', 'money'),
-      column('security_deposit', 'Security Deposit', 'money'),
-      column('available_balance', 'Available Balance', 'money'),
-      column('asset_count', 'Assets', 'number'),
-      { key: 'possibility', label: '\u20b9 2,000 Possibility', format: (row) => fmtNumber(possibilityCount(row.available_balance)) },
       {
         key: 'view',
-        label: 'View',
+        label: 'Action',
         exportable: false,
         format: (row) => `<button type="button" class="btn btn-small" data-view-hd="${esc(row.hd_code)}">View</button>`
       }
     ],
-    search: 'Search HD code, name, CFA\u2026',
-    exportName: 'HD Search Balances',
+    search: 'Search HD Code / HD Name\u2026',
+    exportName: 'HD Search',
     onMount(host) {
       host.querySelectorAll('[data-view-hd]').forEach((button) => {
         button.addEventListener('click', () => {
@@ -1323,54 +1361,83 @@ async function renderBalance(ctx, root) {
       });
     }
   });
-
-  showHd(rows[0]);
 }
 
 /* ------------------------------------------------------------------ */
-/* CFA stock & availability (replaces HD complete details)              */
+/* CFA Stock & Availability                                            */
 /* ------------------------------------------------------------------ */
 
 async function renderDetails(ctx, root) {
   const rows = await ctx.backend.overview();
-  let latest = null;
-  try { latest = await ctx.backend.stockLatest(); } catch { /* optional */ }
+  const stock = await ctx.backend.cfaStock().catch(() => []);
+  const cfas = new Map();
+  for (const row of rows) {
+    if (!row.cfa_code) continue;
+    const entry = cfas.get(row.cfa_code) || {
+      cfa_code: row.cfa_code, cfa_name: row.cfa_name || '', cfa_location: row.cfa_location || '', available: 0
+    };
+    cfas.set(row.cfa_code, entry);
+  }
+  for (const row of stock) {
+    const entry = cfas.get(row.cfa_code);
+    if (entry) entry.available += toNumber(row.available_count);
+  }
+  const records = [...cfas.values()].sort((a, b) => String(a.cfa_code).localeCompare(String(b.cfa_code)));
 
-  reportView(root, {
-    title: 'CFA stock & availability',
-    description: 'HD, CFA contact and capacity-wise available asset counts from the latest CFA stock snapshot.',
-    kpisHtml: kpis([
-      { label: 'HDs', value: fmtNumber(rows.length) },
-      { label: 'CFAs', value: fmtNumber(new Set(rows.map((row) => row.cfa_code).filter(Boolean)).size) },
-      { label: 'Available assets', value: fmtNumber(rows.reduce((total, row) => total + availableAssetCount(row), 0)), tone: 'ok' },
-      { label: 'Latest stock upload', value: latest?.batch ? fmtDate(latest.batch.created_at) : 'None', tone: latest?.batch ? '' : 'warn' }
-    ]),
-    rows,
+  root.innerHTML = `
+    ${panel('CFA Stock & Availability', '<p class="hint">Select a CFA to see capacity-wise available stock from the latest snapshot.</p><div class="table-host"></div>')}
+    <div id="cfa-detail" hidden></div>`;
+
+  const detailHost = root.querySelector('#cfa-detail');
+  const showCfa = (cfa) => {
+    const counts = capacityStock(stock, cfa.cfa_code);
+    const total = [...counts.values()].reduce((sum, value) => sum + value, 0);
+    detailHost.hidden = false;
+    detailHost.innerHTML = panel(`CFA ${cfa.cfa_code} \u00b7 ${cfa.cfa_name || ''}`, `
+      ${detailGrid([
+        detailCard('CFA details', [
+          ['CFA Code', cfa.cfa_code],
+          ['CFA Name', cfa.cfa_name || ''],
+          ['CFA Location', cfa.cfa_location || ''],
+          ['Total Available Stock Count', fmtNumber(total)]
+        ])
+      ])}
+      <div class="table-scroll mt-12"><table class="compact">
+        <thead><tr><th>Capacity</th><th>Available Stock Count</th></tr></thead>
+        <tbody>${CAPACITIES.map((cap) => `<tr><td>${esc(cap)}</td><td>${fmtNumber(counts.get(cap) || 0)}</td></tr>`).join('')}</tbody>
+      </table></div>`);
+  };
+
+  dataTable(root.querySelector('.table-host'), {
+    rows: records,
     columns: [
-      column('hd_code', 'HD Code'),
-      column('hd_name', 'HD Name'),
-      column('location', 'Location'),
       column('cfa_code', 'CFA Code'),
       column('cfa_name', 'CFA Name'),
       column('cfa_location', 'CFA Location'),
-      { key: 'available', label: 'Available Assets', format: (row) => fmtNumber(availableAssetCount(row)) },
+      { key: 'available', label: 'Total Available Stock', format: (row) => fmtNumber(row.available) },
       {
-        key: 'capacity',
-        label: 'Capacity-wise available',
-        format: (row) => {
-          const entries = Object.entries(row.capacity_available || {}).filter(([, value]) => toNumber(value) > 0);
-          if (!entries.length) return '<span class="muted">None available</span>';
-          return entries.map(([capacity, value]) => `<span class="chip">${esc(capacity)}: ${fmtNumber(value)}</span>`).join(' ');
-        }
+        key: 'view',
+        label: 'Action',
+        exportable: false,
+        format: (row) => `<button type="button" class="btn btn-small" data-view-cfa="${esc(row.cfa_code)}">View</button>`
       }
     ],
-    exportName: 'CFA Stock Availability',
-    emptyText: 'No HD/asset data yet. Upload HD Master, Asset Master and CFA Stock.'
+    search: 'Search CFA\u2026',
+    exportName: 'CFA Availability',
+    emptyText: 'No CFA mapping/stock data yet.',
+    onMount(host) {
+      host.querySelectorAll('[data-view-cfa]').forEach((button) => {
+        button.addEventListener('click', () => {
+          const cfa = records.find((item) => item.cfa_code === button.dataset.viewCfa);
+          if (cfa) showCfa(cfa);
+        });
+      });
+    }
   });
 }
 
 /* ------------------------------------------------------------------ */
-/* Negative HD alerts                                                  */
+/* Negative HD Balance Alerts                                          */
 /* ------------------------------------------------------------------ */
 
 async function renderNegative(ctx, root) {
@@ -1381,78 +1448,109 @@ async function renderNegative(ctx, root) {
   root.innerHTML = `
     ${kpis([
       { label: 'Negative HDs', value: fmtNumber(rows.length), tone: rows.length ? 'danger' : 'ok' },
-      { label: 'Negative Exposure', value: money(rows.reduce((total, row) => total + Math.abs(toNumber(row.available_balance)), 0)), tone: 'danger' },
-      { label: 'Assets affected', value: fmtNumber(rows.reduce((total, row) => total + toNumber(row.asset_count), 0)) },
-      { label: 'RSMs affected', value: fmtNumber(new Set(rows.map((row) => row.rsm_name || 'Unassigned')).size) }
+      { label: 'Negative Exposure', value: money(rows.reduce((total, row) => total + Math.abs(toNumber(row.available_balance)), 0)), tone: 'danger' }
     ])}
-    <section class="panel table-panel">
-      <div class="panel-head"><h2>Negative HD balance alerts</h2></div>
-      <p class="hint">Every HD where deposits no longer cover existing assets plus allocations.</p>
-      <div class="table-host"></div>
-    </section>
-    ${rows.length
-      ? `<section class="panel alert-panel">
-          <div class="panel-head"><h2>Negative HD details</h2><span class="chip chip--critical">RED ALERT</span></div>
-          ${rows.map((row) => `<article class="alert-card">
-            <h3>${esc(row.hd_code)} \u00b7 ${esc(row.hd_name || '')} <span class="chip chip--critical">${money(row.available_balance)}</span></h3>
-            ${negativeTriplet(row)}
-          </article>`).join('')}
-        </section>`
-      : ''}`;
+    ${panel('Negative HD Balance Alerts', `
+      <p class="hint">Only HDs with a negative available balance. 30 records per page.</p>
+      <div id="negative-dual"></div>`)}`;
 
-  dataTable(root.querySelector('.table-host'), {
-    rows,
+  dualPagedTables(root.querySelector('#negative-dual'), {
+    rows: rows.map((row) => ({
+      hd_code: row.hd_code,
+      hd_name: row.hd_name || '',
+      balance: toNumber(row.available_balance)
+    })),
     columns: [
-      column('hd_code', 'HD Code'),
-      column('hd_name', 'HD Name'),
-      column('rsm_name', 'RSM'),
-      column('cfa_code', 'CFA Code'),
-      column('total_deposit', 'Total Deposit', 'money'),
-      column('security_deposit', 'Security Deposit', 'money'),
-      column('available_balance', 'Available Balance', 'money'),
-      column('asset_count', 'Assets', 'number')
+      { key: 'hd_code', label: 'HD Code', format: (row) => esc(row.hd_code) },
+      { key: 'hd_name', label: 'HD Name', format: (row) => esc(row.hd_name) },
+      { key: 'balance', label: 'Negative Balance', format: (row) => `<span class="text-danger">${esc(money(row.balance))}</span>` }
     ],
-    search: 'Search negative HDs\u2026',
-    exportName: 'Negative HD Alerts',
     emptyText: 'No negative HD balances. Every HD is funded.'
   });
 }
 
 /* ------------------------------------------------------------------ */
-/* Capacity summary, risk, management report, performance (kept)       */
+/* Capacity-wise Cooler Summary                                        */
 /* ------------------------------------------------------------------ */
 
 async function renderCapacity(ctx, root) {
-  const assets = await ctx.backend.assets();
-  const map = new Map();
-  for (const asset of assets) {
-    const key = asset.cooler_capacity || 'Unspecified';
-    const entry = map.get(key) || { capacity: key, count: 0, max_price: 0, total_value: 0 };
-    entry.count += 1;
-    entry.max_price = Math.max(entry.max_price, toNumber(asset.asset_value));
-    entry.total_value += toNumber(asset.asset_value);
-    map.set(key, entry);
-  }
-  const rows = [...map.values()].sort((a, b) => b.count - a.count);
-  reportView(root, {
-    title: 'Capacity-wise cooler summary',
-    description: 'Request price uses the maximum existing asset price for the selected capacity.',
-    kpisHtml: kpis([
-      { label: 'Capacity types', value: fmtNumber(rows.length) },
-      { label: 'Tags', value: fmtNumber(assets.length) },
-      { label: 'Asset value', value: money(sumBy(rows, 'total_value')) }
-    ]),
-    rows,
-    columns: [
-      column('capacity', 'Capacity'),
-      column('count', 'Asset count', 'number'),
-      column('max_price', 'Request price (max)', 'money'),
-      column('total_value', 'Total asset value', 'money')
-    ],
-    exportName: 'Capacity Summary',
-    defaultSort: { key: 'count', dir: 'desc' }
-  });
+  const rows = await ctx.backend.overview();
+  const capacities = [...new Set([...CAPACITIES, ...rows.flatMap((row) => Object.keys(row.capacity_counts || {}))])].sort();
+  const cfas = [...new Set(rows.map((row) => row.cfa_code).filter(Boolean))].sort();
+
+  root.innerHTML = `
+    ${panel('Capacity-wise Cooler Summary', `
+      <div class="formgrid">
+        <label>Capacity<select id="cap-select">${capacities.map((cap) => `<option value="${esc(cap)}">${esc(cap)}</option>`).join('')}</select></label>
+        <label>CFA<select id="cfa-select"><option value="">All CFAs</option>${cfas.map((cfa) => `<option value="${esc(cfa)}">${esc(cfa)}</option>`).join('')}</select></label>
+      </div>
+      <p class="hint">HD-wise asset count and available asset tags for the selected capacity.</p>`)}
+    ${panel('HD-wise capacity details', '<div id="cap-hd-dual"></div>')}
+    ${panel('Available asset tag details', '<div id="cap-tags"><p class="hint">Loading available tags\u2026</p></div>')}`;
+
+  const capSelect = root.querySelector('#cap-select');
+  const cfaSelect = root.querySelector('#cfa-select');
+  const hdHost = root.querySelector('#cap-hd-dual');
+  const tagHost = root.querySelector('#cap-tags');
+  const initial = capacities.find((cap) => rows.some((row) => toNumber((row.capacity_counts || {})[cap]) > 0)) || capacities[0];
+  capSelect.value = initial;
+
+  let hdController = null;
+  let tagController = null;
+
+  const hdRows = () => {
+    const capacity = capSelect.value;
+    const cfa = cfaSelect.value;
+    return rows
+      .filter((row) => (!cfa || row.cfa_code === cfa) && toNumber((row.capacity_counts || {})[capacity]) > 0)
+      .map((row) => ({ hd_code: row.hd_code, hd_name: row.hd_name || '', asset_count: toNumber((row.capacity_counts || {})[capacity]) }));
+  };
+
+  const loadTags = async () => {
+    tagHost.innerHTML = '<p class="hint">Loading available tags\u2026</p>';
+    try {
+      const tags = await ctx.backend.availableTags(capSelect.value, cfaSelect.value || null);
+      tagHost.innerHTML = '';
+      tagController = dualPagedTables(tagHost, {
+        rows: tags.map((tag) => ({ tag: tag.tag, capacity: tag.capacity, cfa_code: tag.cfa_code })),
+        columns: [
+          column('tag', 'Asset Tag'),
+          column('capacity', 'Capacity'),
+          column('cfa_code', 'CFA Code')
+        ],
+        emptyText: 'No available asset tags for this capacity/CFA.'
+      });
+    } catch (err) {
+      tagHost.innerHTML = emptyState('Could not load tags: ' + err.message);
+    }
+  };
+
+  const refresh = (resetTags) => {
+    const next = hdRows();
+    if (!hdController) {
+      hdController = dualPagedTables(hdHost, {
+        rows: next,
+        columns: [
+          column('hd_code', 'HD Code'),
+          column('hd_name', 'HD Name'),
+          column('asset_count', 'Asset Count', 'number')
+        ],
+        emptyText: 'No HD has this capacity.'
+      });
+    } else {
+      hdController.setRows(next);
+    }
+    if (resetTags) loadTags();
+  };
+
+  capSelect.addEventListener('change', () => refresh(true));
+  cfaSelect.addEventListener('change', () => refresh(true));
+  refresh(true);
 }
+
+/* ------------------------------------------------------------------ */
+/* Risk, management report, approval performance (unchanged data)      */
+/* ------------------------------------------------------------------ */
 
 async function renderRisk(ctx, root) {
   const rows = await ctx.backend.overview();
@@ -1512,7 +1610,7 @@ async function renderReports(ctx, root) {
     entry.available_balance += toNumber(row.available_balance);
     map.set(key, entry);
   }
-  const summary = [...map.values()].sort((a, b) => a.cfa_code.localeCompare(b.cfa_code));
+  const summary = [...map.values()].sort((a, b) => String(a.cfa_code).localeCompare(String(b.cfa_code)));
   reportView(root, {
     title: 'Management report by CFA',
     description: 'Deposit, asset and allocation position rolled up per CFA.',
@@ -2702,6 +2800,16 @@ function createDemoStore() {
   }));
 
   const assetMaster = assetRows();
+  // Bulk tags on one HD so the 30-per-page dual tables can be tested.
+  for (let i = 0; i < 35; i += 1) {
+    assetMaster.push({
+      tag: `HAP-90${String(100 + i).padStart(4, '0')}`,
+      hd_code: 'HD-1006',
+      cooler_capacity: 'VC-350LTR',
+      asset_value: 26500,
+      batch_id: 'demo-batch-asset-1'
+    });
+  }
 
   const mailMapping = HD_ROWS.map(([code, , , cfa], i) => ({
     hd_code: code,
@@ -3068,6 +3176,34 @@ class DemoBackend {
           allocation_status: stock?.allocation_status || ''
         };
       });
+  }
+
+  async cfaStock() {
+    const cfas = this.visibleCfaCodes();
+    const grouped = new Map();
+    for (const row of this.store.stockSnapshots) {
+      if (cfas !== null && !cfas.has(row.cfa_code)) continue;
+      if (String(row.stock_status).toLowerCase() !== 'available') continue;
+      if (String(row.allocation_status).toLowerCase() !== 'available') continue;
+      const key = `${row.cfa_code}|${row.cooler_capacity || 'Unspecified'}`;
+      const entry = grouped.get(key) || {
+        cfa_code: row.cfa_code, capacity: row.cooler_capacity || 'Unspecified', available_count: 0
+      };
+      entry.available_count += 1;
+      grouped.set(key, entry);
+    }
+    return [...grouped.values()];
+  }
+
+  async availableTags(capacity, cfa) {
+    const cfas = this.visibleCfaCodes();
+    return this.store.stockSnapshots
+      .filter((row) => (cfas === null || cfas.has(row.cfa_code))
+        && String(row.stock_status).toLowerCase() === 'available'
+        && String(row.allocation_status).toLowerCase() === 'available'
+        && (row.cooler_capacity || 'Unspecified') === (capacity || 'Unspecified')
+        && (!cfa || row.cfa_code === cfa))
+      .map((row) => ({ tag: row.tag, capacity: row.cooler_capacity || 'Unspecified', cfa_code: row.cfa_code }));
   }
 
   assets() {
@@ -3694,6 +3830,47 @@ class SupabaseBackend {
           allocation_status: row?.allocation_status || ''
         };
       });
+  }
+
+  async cfaStock() {
+    const { data, error } = await this.db.rpc('portal_cfa_stock');
+    if (!error) return data || [];
+    const missing = error.code === 'PGRST202'
+      || /could not find the function|function .* does not exist/i.test(error.message || '');
+    if (!missing) throw translateError(error, 'portal_cfa_stock');
+
+    const latest = await this.stockLatest().catch(() => ({ rows: [] }));
+    const grouped = new Map();
+    for (const row of latest.rows) {
+      if (String(row.stock_status).toLowerCase() !== 'available') continue;
+      if (String(row.allocation_status).toLowerCase() !== 'available') continue;
+      const key = `${row.cfa_code}|${row.cooler_capacity || 'Unspecified'}`;
+      const entry = grouped.get(key) || {
+        cfa_code: row.cfa_code, capacity: row.cooler_capacity || 'Unspecified', available_count: 0
+      };
+      entry.available_count += 1;
+      grouped.set(key, entry);
+    }
+    return [...grouped.values()];
+  }
+
+  async availableTags(capacity, cfa) {
+    const { data, error } = await this.db.rpc('portal_available_tags', {
+      p_capacity: capacity ?? null,
+      p_cfa: cfa || null
+    });
+    if (!error) return data || [];
+    const missing = error.code === 'PGRST202'
+      || /could not find the function|function .* does not exist/i.test(error.message || '');
+    if (!missing) throw translateError(error, 'portal_available_tags');
+
+    const latest = await this.stockLatest().catch(() => ({ rows: [] }));
+    return latest.rows
+      .filter((row) => String(row.stock_status).toLowerCase() === 'available'
+        && String(row.allocation_status).toLowerCase() === 'available'
+        && (row.cooler_capacity || 'Unspecified') === (capacity || 'Unspecified')
+        && (!cfa || row.cfa_code === cfa))
+      .map((row) => ({ tag: row.tag, capacity: row.cooler_capacity || 'Unspecified', cfa_code: row.cfa_code }));
   }
 
   assets() {
